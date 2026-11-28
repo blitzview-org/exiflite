@@ -1,0 +1,482 @@
+name: CI
+
+# One workflow for everything a push runs (the corpus run alone has its own
+# workflow, corpus.yml, started by hand):
+#
+#   build-test     the default CMake build, Release, on every OS (with
+#                  the example examples/read_tags.c and its test)
+#   examples       the FFmpeg example and its test against Perl ExifTool,
+#                  Linux only
+#   sanitizers     a Debug build with EXIFLITE_SANITIZE on, Linux only
+#   amalgamation   collects dist/exiflite.c + dist/exiflite.h and builds
+#                  and tests the library from those two files alone; also
+#                  checks that man/ is what doc/ generates (make check-man)
+#   strict-c99     a strict -std=c99 build (-Wall -Wextra -pedantic -Werror)
+#   golden         the CLI golden tests (doc/cli-tests.md), on every OS:
+#                  builds the reference from the vendored Perl exiftool,
+#                  checks it against itself, then requires every answer of
+#                  exiflite to be identical to it (declined calls do not
+#                  fail)
+#   package        on a push to master or a version tag, alongside the
+#                  tests: the download zips (tools/package.sh), one per
+#                  OS, built and checked on that OS, and the amalgamation
+#                  zip
+#   benchmark      on a push to master, as soon as the Linux package is
+#                  there: the performance comparison of exactly that
+#                  executable (benchmark.yml)
+#   publish-latest-dev  master, once the packages (each checked by its own
+#                  consumer test) and the benchmark are done: the rolling
+#                  pre-release "latest-dev" with the zips, the chart and
+#                  its data -- like lexiftool's, it does not wait for the
+#                  test jobs, which run alongside
+#   pages          master, as soon as the benchmark is done: the Pages site
+#                  with the chart (pages.yml)
+#   publish-release     version tag, once the tests and the packages
+#                  passed: the release, with the zips
+#
+# benchmark.yml and pages.yml are called from here, not workflows of their
+# own.
+#
+# Each test job runs its own checkout, build and test independently. Every
+# push to master republishes the zips as the pre-release "latest-dev" (the
+# download the README offers), so the newest commit is always available
+# without waiting for a tagged version.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+# Read-only by default; only the publishing jobs write (the latest-dev
+# pre-release, the release of a version tag).
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded runs. A tag run is never cancelled: a release upload
+  # may be in progress.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-test:
+    name: build-test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: build
+        run: cmake --build build --config Release
+
+      - name: test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  # The examples with FFmpeg: examples/ffmpeg_xmp.c is built only where
+  # libavformat is found, which the other jobs do not install. Its test
+  # writes user tags into generated videos with the Perl ExifTool and
+  # requires the example to report the same (test/example_ffmpeg_xmp.sh).
+  examples:
+    name: examples (ffmpeg)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: install FFmpeg
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends ffmpeg libavformat-dev libavutil-dev pkg-config
+
+      - name: configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXIFLITE_BUILD_EXAMPLES=ON
+
+      - name: build
+        run: cmake --build build --target exiflite_read_tags exiflite_ffmpeg_xmp
+
+      - name: test
+        run: ctest --test-dir build --output-on-failure -R '^example-'
+
+  sanitizers:
+    name: sanitizers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXIFLITE_SANITIZE=ON
+
+      - name: build
+        run: cmake --build build
+
+      - name: test
+        run: ctest --test-dir build --output-on-failure
+
+  amalgamation:
+    name: amalgamation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: install Lua 5.4
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends lua5.4
+
+      - name: man pages up to date
+        run: make check-man LUA=lua5.4
+
+      - name: build the amalgamation
+        run: make amalgamation LUA=lua5.4
+
+      - name: configure against the amalgamation
+        run: cmake -S . -B build-amalg -DEXIFLITE_AMALGAMATION=ON
+
+      - name: build
+        run: cmake --build build-amalg
+
+      - name: test
+        run: ctest --test-dir build-amalg --output-on-failure
+
+  strict-c99:
+    name: strict-c99
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_C_STANDARD=99 -DCMAKE_C_EXTENSIONS=OFF \
+            -DCMAKE_C_FLAGS="-Wall -Wextra -pedantic -Werror"
+
+      - name: build
+        run: cmake --build build
+
+      - name: test
+        run: ctest --test-dir build --output-on-failure
+
+  golden:
+    name: golden (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: disable autocrlf (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      # On Windows, Lua and luv are built with MSVC.
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - name: install Lua 5.4
+        uses: luarocks/gh-actions-lua@v14
+        with:
+          luaVersion: "5.4"
+
+      - uses: luarocks/gh-actions-luarocks@v7
+
+      - name: install luv
+        run: luarocks install luv
+
+      - name: build exiflite
+        run: |
+          cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/release --config Release
+
+      - name: use Strawberry Perl (Windows)
+        # The perl on Git Bash's PATH is an msys one; the reference is built
+        # by the native Strawberry Perl that windows-latest ships.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "TEST_CLI_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
+      # The three harness steps are exactly the recipes of `make test-cli-gen`,
+      # `make test-cli-perl` and `make test-cli` (the Makefile adds nothing
+      # but these variables), called directly so that no make is needed on
+      # Windows. The binary is found under build/release (on Windows with
+      # .exe, in Release/ of the multi-config build).
+      - name: build the reference
+        shell: bash
+        run: |
+          export LUA_PATH="$(luarocks path --lr-path);;" LUA_CPATH="$(luarocks path --lr-cpath);;"
+          TEST_CLI_REGEN=1 lua src/test-cli/main.lua
+
+      - name: check the reference against itself
+        shell: bash
+        run: |
+          export LUA_PATH="$(luarocks path --lr-path);;" LUA_CPATH="$(luarocks path --lr-cpath);;"
+          TEST_CLI_TOOL=exiftool-perl TEST_CLI_EXPECT_IDENTICAL=1 lua src/test-cli/main.lua
+
+      - name: compare exiflite against the reference
+        shell: bash
+        run: |
+          export LUA_PATH="$(luarocks path --lr-path);;" LUA_CPATH="$(luarocks path --lr-cpath);;"
+          TEST_CLI_TOOL=exiflite TEST_CLI_EXPECT_IDENTICAL=1 lua src/test-cli/main.lua
+
+      - name: upload the comparison report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: golden-${{ matrix.os }}
+          path: |
+            test-cli-out/summary.txt
+            test-cli-out/failures.txt
+            test-cli-out/declines.txt
+            test-cli-out/results.json
+          if-no-files-found: ignore
+
+  # The download zips (tools/package.sh): per OS the tool, the static and
+  # the shared library, the header and the CMake and pkg-config files, each
+  # built on its own OS and checked there before packing (a program built
+  # against the staged folder, static and shared, run; the tool's -ver -v;
+  # on Linux file/ldd of the tool, on macOS lipo of every file); on Linux
+  # also the amalgamation zip. On a push to master or a version tag only,
+  # after every test passed.
+  package:
+    name: package (${{ matrix.platform }})
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0      # git describe: the build's identity, in the zip names
+
+      - name: build, check and pack
+        run: sh tools/package.sh ${{ matrix.platform }} dist
+
+      - name: the amalgamation zip (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends lua5.4
+          LUA=lua5.4 sh tools/package.sh amalgamation dist
+
+      - name: upload the zips
+        uses: actions/upload-artifact@v7
+        with:
+          name: exiflite-${{ matrix.platform }}-${{ github.sha }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  # The performance comparison (benchmark.yml, doc/benchmark.md) and, on
+  # master, the Pages site with its chart -- after every test passed, so
+  # only a correct build is measured and published.
+  benchmark:
+    name: benchmark
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      artifact: exiflite-linux-${{ github.sha }}
+
+  # The rolling pre-release "latest-dev": the zips of the newest commit on
+  # master, with the benchmark chart and its data, for anyone who wants the
+  # newest commit without waiting for a tagged version. The new release is
+  # prepared as a draft with all its assets, then the old release and its
+  # tag go and the draft is published -- the page never shows a release
+  # without its zips. Between the tag deletion and the publication lies a
+  # pause (and a watch follows), because GitHub processes a tag deletion
+  # asynchronously and demotes the release of that tag name to a draft --
+  # the new one, when it was published too early. The tag is recreated
+  # rather than moved: a ref update that MOVES an existing tag is rejected
+  # by GitHub whenever the target commit changes a file under
+  # .github/workflows/ ("refusing to allow a GitHub App to ... update
+  # workflow ... without `workflows` permission" -- a restriction
+  # GITHUB_TOKEN can never be granted), while publishing a release creates
+  # the tag freely.
+  publish-latest-dev:
+    name: publish latest-dev
+    needs: [package, benchmark]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0      # git describe for the notes
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: exiflite-*-${{ github.sha }}
+          merge-multiple: true
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: benchmark-${{ github.sha }}
+          path: bench
+
+      - name: release notes
+        run: |
+          identity=$(git describe --tags --always --long --match 'v*')
+          {
+            echo "Automatically built from the latest commit on master ($identity). Not a release: see the Releases page for tagged versions."
+            echo
+            echo "Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity. Platforms: Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC)."
+            echo
+            echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
+            echo
+            echo "[Performance comparison with Perl ExifTool, lexiftool and Exiv2](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/) for this build; its data: \`results.json\` below."
+          } > notes.md
+
+      - name: publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # 1. the draft, with its assets (a draft owns no tag yet, so the
+          #    old release's tag of the same name is no obstacle)
+          id=$(gh api -X POST "repos/$REPO/releases" -f tag_name=latest-dev \
+                 -f target_commitish="$(git rev-parse HEAD)" -f name="Development build" \
+                 -F draft=true -F prerelease=true -F body=@notes.md --jq .id)
+          for f in dist/*.zip bench/benchmark.svg bench/benchmark-dark.svg bench/results.json; do
+            case $f in *.svg) type=image/svg+xml ;; *.json) type=application/json ;; *) type=application/zip ;; esac
+            gh api -X POST -H "Content-Type: $type" --input "$f" \
+              "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$(basename "$f")" --jq .name
+          done
+          # 2. every other release of that tag name out of the way, drafts
+          #    included: the list endpoint shows drafts to a token with
+          #    write access, the by-tag endpoint only published ones. The
+          #    drafts matter because GitHub turns a published release into
+          #    a draft when its tag is deleted -- deleting the tag right
+          #    before publishing lets GitHub's asynchronous handling of that
+          #    deletion hit the release just published, so every run would
+          #    leave a draft "Development build" behind and the tag page
+          #    would show only the source archives.
+          gh api --paginate "repos/$REPO/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"latest-dev\" and .id != $id) | .id" \
+            | while read -r old; do gh api -X DELETE "repos/$REPO/releases/$old"; done
+          # 3. the old tag deleted; publishing the draft then creates it at
+          #    the new commit (moving the tag instead is not an option, see
+          #    the job's header). GitHub handles the deletion asynchronously
+          #    and turns the release carrying that tag name into a draft --
+          #    published too soon, that is the new one. So: a pause before
+          #    publishing, and afterwards a watch that publishes again
+          #    should the demotion still land (idempotent: the tag exists by
+          #    then and nothing deletes it any more).
+          if gh api -X DELETE "repos/$REPO/git/refs/tags/latest-dev" 2>/dev/null; then
+            sleep 30
+          fi
+          gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false --jq .html_url
+          for _ in 1 2 3 4 5 6; do
+            sleep 15
+            if [ "$(gh api "repos/$REPO/releases/$id" --jq .draft)" = true ]; then
+              echo "release demoted to a draft by the tag deletion, publishing again"
+              gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false --jq .html_url
+            fi
+          done
+          gh api "repos/$REPO/releases/$id" --jq '"draft=\(.draft) assets=\(.assets|length)"'
+
+  # The release of a version tag: the same zips, created once, here (not by
+  # each matrix build, racing for it). The benchmark runs on master only, so
+  # a release carries no chart of its own; the comparison page shows the
+  # latest master build.
+  publish-release:
+    name: publish release
+    needs: [package, build-test, sanitizers, amalgamation, strict-c99, golden]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: tag matches the header version
+        run: |
+          # CONTRIBUTING.md, "Versions": the tag vMAJOR.MINOR.PATCH on a
+          # commit whose src/exiflite.h carries exactly that version
+          v=$(sed -n 's/^#define EXIFLITE_VERSION_\(MAJOR\|MINOR\|PATCH\) *\([0-9]*\)$/\2/p' src/exiflite.h | paste -sd.)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version $v in src/exiflite.h"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: exiflite-*-${{ github.sha }}
+          merge-multiple: true
+          path: dist
+
+      - name: release notes
+        run: |
+          {
+            echo "exiflite for Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC). Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity."
+            echo
+            echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
+            echo
+            echo "[Performance comparison with Perl ExifTool, lexiftool and Exiv2](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/) (the latest build on master)."
+          } > notes.md
+
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # created once, here, as a draft with all its assets, then
+          # published -- the page never shows it without its zips; the
+          # generated notes (the commits since the previous tag) follow
+          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+            --draft --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  # The Pages site with the chart of this build, as soon as the benchmark
+  # is done.
+  pages:
+    name: pages
+    needs: benchmark
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

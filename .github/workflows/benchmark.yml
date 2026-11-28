@@ -1,0 +1,112 @@
+name: Benchmark
+
+# Performance comparison of exiflite with the Perl exiftool and lexiftool on
+# one Ubuntu runner (tools/bench_cli.sh, doc/benchmark.md): all tools run
+# the same command line and are timed in the same run, case by case, so the
+# ratios between them hold although the absolute times of a shared runner
+# vary. The result -- Markdown tables, the bar charts benchmark.svg /
+# benchmark-dark.svg, index.html and results.json -- goes into the job
+# summary and a run artifact; on master the Pages job then publishes it
+# (pages.yml).
+#
+# lexiftool is lexiftool's standalone Linux executable from its latest-dev
+# pre-release (github.com/blitzview-org/lexiftool). When that download
+# fails, the comparison runs with the Perl exiftool and exiflite only, and
+# the run carries a warning.
+#
+# Exiv2, a compiled reader of the same metadata, comes from the runner's
+# package archive (apt) and is measured on the corresponding keys; its
+# output is not compared byte for byte (doc/benchmark.md).
+#
+# Then the libraries in process (tools/bench_api.sh): Image::ExifTool in a
+# Perl loop, lexiftool's C API package from the same pre-release, libexiv2
+# (apt) and exiflite's static library from the Linux package of the run.
+#
+# Not a workflow of its own: the CI workflow (ci.yml) calls it on a push
+# to master with the Linux package of the same run, so the chart belongs to
+# exactly the executable the run publishes; a push gives one run, CI.
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: name of the run artifact holding the Linux package zip
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: benchmark (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true    # vendor/exiftool: the Perl original and the test images
+          fetch-depth: 0      # git describe: the build's identity in the report
+
+      - name: install hyperfine, GNU time, jq, Lua and Exiv2 (tool and library)
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends hyperfine time jq lua5.4 exiv2 libexiv2-dev pkg-config g++
+          hyperfine --version
+          exiv2 --version | head -1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: build/package
+
+      - name: exiflite from the package
+        id: exiflite
+        run: |
+          cd build/package
+          unzip -q exiflite-linux-*.zip -x 'exiflite-amalgamation-*'
+          exe=$(ls -d "$PWD"/exiflite-linux-*/bin/exiflite)
+          "$exe" -ver -v
+          echo "cmd=$exe" >> "$GITHUB_OUTPUT"
+          echo "prefix=$(ls -d "$PWD"/exiflite-linux-*/)" >> "$GITHUB_OUTPUT"
+
+      - name: lexiftool from its latest-dev pre-release
+        id: lexiftool
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/lexiftool
+          cd build/lexiftool
+          gh release download latest-dev -R blitzview-org/lexiftool -p 'lexiftool-linux-*.zip' -p 'lexiftool-capi-linux-*.zip'
+          unzip -q 'lexiftool-linux-*.zip'
+          unzip -q 'lexiftool-capi-linux-*.zip'
+          cp lexiftool-linux-*/lexiftool lexiftool
+          ./lexiftool -ver -v | head -3
+          echo "cmd=build/lexiftool/lexiftool" >> "$GITHUB_OUTPUT"
+          echo "capi=$(ls -d "$PWD"/lexiftool-capi-linux-*/)" >> "$GITHUB_OUTPUT"
+
+      - name: performance comparison
+        env:
+          LEXIFTOOL: ${{ steps.lexiftool.outputs.cmd }}
+        run: |
+          if [ -z "$LEXIFTOOL" ]; then
+            echo "::warning::lexiftool could not be downloaded; comparing exiflite with the Perl exiftool only"
+          fi
+          BENCH_LUA=lua5.4 BENCH_EXIV2=/usr/bin/exiv2 tools/bench_cli.sh build/bench \
+            'perl -Ivendor/exiftool/lib vendor/exiftool/exiftool' "${{ steps.exiflite.outputs.cmd }}" "$LEXIFTOOL" 20
+
+      - name: the libraries in process
+        env:
+          LEXIFTOOL_CAPI: ${{ steps.lexiftool.outputs.capi }}
+        run: |
+          BENCH_LUA=lua5.4 BENCH_EXIV2_API=1 tools/bench_api.sh build/bench vendor/exiftool/lib \
+            "${{ steps.exiflite.outputs.prefix }}" "$LEXIFTOOL_CAPI"
+          cat build/bench/README.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload the report
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-${{ github.sha }}
+          path: build/bench
+          if-no-files-found: error

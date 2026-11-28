@@ -1,0 +1,18 @@
+# build outputs, the amalgamation (make amalgamation)
+/build/
+/dist/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# CLI golden test trees and the corpus run (fetched, never committed)
+/test-cli-ref/
+/test-cli-out/
+/test-corpus-ref/
+/test-corpus-out/
+/test-corpus-*-ref/
+/test-corpus-*-out/
+/vendor/exiftool-samples

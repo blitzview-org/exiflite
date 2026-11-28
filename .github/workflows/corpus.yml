@@ -1,0 +1,123 @@
+name: corpus
+
+# The corpus run (doc/cli-tests.md, "Corpus run") as a workflow of its own,
+# started by hand from the Actions tab ("Run workflow"), optionally for one
+# OS: the golden mechanics over every JPEG file of Phil Harvey's sample
+# images (one archive per manufacturer, fetched from exiftool.org and never
+# committed). Perl builds the reference, runs against it (must be 100%), and
+# exiflite runs against it: green means that every answer exiflite gives is
+# identical (declined calls do not fail). The archives are cached, keyed on
+# the page's own table (manifest.txt), so a run downloads only when the
+# corpus changed upstream.
+#
+# The setup is the golden job's (ci.yml); keep the two in step. As there,
+# the harness is called directly with the variables the Makefile targets
+# set (test-corpus-gen, test-corpus-perl, test-corpus), so that no make is
+# needed on Windows.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "runner OS (all, ubuntu-latest, macos-latest, windows-latest)"
+        type: choice
+        default: all
+        options: [all, ubuntu-latest, macos-latest, windows-latest]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus:
+    name: corpus (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os == 'all' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || format('["{0}"]', inputs.os)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - name: disable autocrlf (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      # On Windows, Lua and luv are built with MSVC.
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - name: install Lua 5.4
+        uses: luarocks/gh-actions-lua@v14
+        with:
+          luaVersion: "5.4"
+
+      - uses: luarocks/gh-actions-luarocks@v7
+
+      - name: install luv
+        run: luarocks install luv
+
+      - name: build exiflite
+        run: |
+          cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/release --config Release
+
+      - name: use Strawberry Perl (Windows)
+        # The perl on Git Bash's PATH is an msys one; the reference is built
+        # by the native Strawberry Perl that windows-latest ships.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "TEST_CLI_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+
+      - name: read the corpus manifest
+        # The page's table alone (no archives): the cache key below.
+        shell: bash
+        run: sh tools/fetch_corpus.sh --manifest-only vendor/exiftool-samples
+
+      - name: restore the corpus archives
+        uses: actions/cache@v6
+        with:
+          path: vendor/exiftool-samples/archives
+          key: corpus-${{ runner.os }}-${{ hashFiles('vendor/exiftool-samples/manifest.txt') }}
+
+      - name: fetch the corpus
+        # Downloads only what the cache did not bring, then unpacks
+        # (= make corpus-fetch).
+        shell: bash
+        run: sh tools/fetch_corpus.sh vendor/exiftool-samples
+
+      - name: build the reference
+        shell: bash
+        run: |
+          export LUA_PATH="$(luarocks path --lr-path);;" LUA_CPATH="$(luarocks path --lr-cpath);;"
+          TEST_CLI_REGEN=1 lua src/test-cli/corpus.lua
+
+      - name: check the reference against itself
+        shell: bash
+        run: |
+          export LUA_PATH="$(luarocks path --lr-path);;" LUA_CPATH="$(luarocks path --lr-cpath);;"
+          TEST_CLI_TOOL=exiftool-perl TEST_CLI_EXPECT_IDENTICAL=1 lua src/test-cli/corpus.lua
+
+      - name: compare exiflite against the reference
+        shell: bash
+        run: |
+          export LUA_PATH="$(luarocks path --lr-path);;" LUA_CPATH="$(luarocks path --lr-cpath);;"
+          TEST_CLI_TOOL=exiflite TEST_CLI_EXPECT_IDENTICAL=1 lua src/test-cli/corpus.lua
+
+      - name: upload the corpus report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-${{ matrix.os }}
+          path: |
+            test-corpus-out/summary.txt
+            test-corpus-out/failures.txt
+            test-corpus-out/declines.txt
+            test-corpus-out/results.json
+          if-no-files-found: ignore

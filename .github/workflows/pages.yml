@@ -1,0 +1,70 @@
+name: Pages
+
+# The repository's GitHub Pages site, https://<owner>.github.io/<repo>/:
+# the performance comparison (index.html, benchmark.svg, benchmark-dark.svg,
+# results.json), from the benchmark-<sha> artifact of the calling run.
+# Reusable only; ci.yml calls it on master once the benchmark is done.
+#
+# Needs, once, in the repository settings: Pages -> Build and deployment ->
+# Source: GitHub Actions. Until then the deployment fails, and with it this
+# job; the benchmark itself is not affected.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pages:
+    name: deploy
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment2.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: benchmark-${{ github.sha }}
+          path: bench
+
+      - name: the site
+        run: |
+          mkdir site
+          cp bench/index.html bench/benchmark.svg bench/benchmark-dark.svg bench/results.json site/
+          ls -l site
+
+      - uses: actions/configure-pages@v6
+
+      # The artifact carries the attempt number: deploy-pages refuses a run
+      # with two artifacts of its name, which is what a re-run of this job
+      # leaves behind otherwise (the first attempt's upload stays).
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+          name: github-pages-${{ github.run_attempt }}
+
+      # Two tries: the artifact listing deploy-pages reads can lag behind the
+      # upload by a few seconds ("no artifacts named ... found").
+      - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - id: deployment2
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
