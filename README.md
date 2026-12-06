@@ -18,7 +18,10 @@ the newest commit on master, tagged versions are on the
 [releases page](../../releases). Each `exiflite-<platform>-<version>.zip`
 contains the command-line tool, the static and the shared library with
 CMake and pkg-config files, the header and the license (Linux x86-64, macOS
-universal, Windows x64). `exiflite-amalgamation-<version>.zip` holds
+universal, Windows x64). The Windows libraries are built with MSVC; the
+Windows zip also holds `lib/libexiflite.a`, a static library for MinGW-w64
+(GCC, msvcrt), described in its `README-windows.txt`.
+`exiflite-amalgamation-<version>.zip` holds
 `exiflite.c` and `exiflite.h` for compiling directly into a project.
 
 ## Why exiflite

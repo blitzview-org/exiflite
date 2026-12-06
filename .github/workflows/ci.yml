@@ -17,10 +17,13 @@ name: CI
 #                  checks it against itself, then requires every answer of
 #                  exiflite to be identical to it (declined calls do not
 #                  fail)
+#   mingw          on a push to master or a version tag: the static
+#                  library for MinGW-w64 of the Windows zip, cross-built on
+#                  Linux and tested under Wine (tools/package.sh mingw)
 #   package        on a push to master or a version tag, alongside the
-#                  tests: the download zips (tools/package.sh), one per
-#                  OS, built and checked on that OS, and the amalgamation
-#                  zip
+#                  tests, after mingw: the download zips (tools/package.sh),
+#                  one per OS, built and checked on that OS, and the
+#                  amalgamation zip
 #   benchmark      on a push to master, as soon as the Linux package is
 #                  there: the performance comparison of exactly that
 #                  executable (benchmark.yml)
@@ -255,15 +258,49 @@ jobs:
             test-cli-out/results.json
           if-no-files-found: ignore
 
+  # The static library for MinGW-w64 (GCC, x86_64, msvcrt) that the
+  # Windows zip carries next to the MSVC files: cross-built with Ubuntu's
+  # mingw-w64 and tested under Wine (tools/package.sh mingw) -- test_api
+  # as the library's test and as a program built against the installed
+  # header and archive. Handed to the Windows package job as an artifact.
+  mingw:
+    name: package (mingw)
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0      # git describe: the build's identity, as in the zips
+
+      - name: install mingw-w64 and Wine
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 wine
+
+      - name: build, test, and hand over the archive
+        run: sh tools/package.sh mingw mingw
+
+      - name: upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: mingw-lib-${{ github.sha }}
+          path: mingw/libexiflite.a
+          if-no-files-found: error
+
   # The download zips (tools/package.sh): per OS the tool, the static and
   # the shared library, the header and the CMake and pkg-config files, each
   # built on its own OS and checked there before packing (a program built
   # against the staged folder, static and shared, run; the tool's -ver -v;
-  # on Linux file/ldd of the tool, on macOS lipo of every file); on Linux
+  # on Linux file/ldd of the tool, on macOS lipo of every file); the
+  # Windows zip also gets the MinGW-w64 library of the mingw job; on Linux
   # also the amalgamation zip. On a push to master or a version tag only,
   # after every test passed.
   package:
     name: package (${{ matrix.platform }})
+    needs: mingw
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
@@ -287,7 +324,16 @@ jobs:
         with:
           fetch-depth: 0      # git describe: the build's identity, in the zip names
 
+      - name: the MinGW-w64 library (Windows)
+        if: matrix.platform == 'windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: mingw-lib-${{ github.sha }}
+          path: mingw
+
       - name: build, check and pack
+        env:
+          MINGW_LIB: ${{ matrix.platform == 'windows' && 'mingw/libexiflite.a' || '' }}
         run: sh tools/package.sh ${{ matrix.platform }} dist
 
       - name: the amalgamation zip (Linux)
@@ -362,7 +408,7 @@ jobs:
           {
             echo "Automatically built from the latest commit on master ($identity). Not a release: see the Releases page for tagged versions."
             echo
-            echo "Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity. Platforms: Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC)."
+            echo "Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity. Platforms: Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC; plus \`lib/libexiflite.a\`, a static library for MinGW-w64)."
             echo
             echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
             echo
@@ -451,7 +497,7 @@ jobs:
       - name: release notes
         run: |
           {
-            echo "exiflite for Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC). Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity."
+            echo "exiflite for Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC; plus \`lib/libexiflite.a\`, a static library for MinGW-w64). Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity."
             echo
             echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
             echo
