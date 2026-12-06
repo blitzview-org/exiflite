@@ -78,6 +78,17 @@ never run against an incompatible library under the same soname.
 Compatible changes increment the version at the latest with the release.
 
 A release is the tag `vMAJOR.MINOR.PATCH` on a commit whose header
-carries exactly that version; the CI refuses to publish a tag that does
-not match, and CMake warns when the last tag is newer than the header or
-a tagged commit's header differs from its tag.
+carries exactly that version; the release workflow refuses to publish a
+tag that does not match, and CMake warns when the last tag is newer than
+the header or a tagged commit's header differs from its tag. `v0.0.0` is
+the base `git describe` counts from, not a release.
+
+The workflows (`.github/workflows/`): `ci.yml` runs the tests on every
+push and pull request; on master it also builds the download zips
+(`build.yml`) and publishes them as the rolling pre-release `latest-dev`,
+with the benchmark (`benchmark.yml`) and the Pages site (`pages.yml`).
+`release.yml` runs on a version tag: it builds the zips with the same
+`build.yml`, runs the benchmark on them, publishes the release and then
+starts `pages.yml` on master, so the download page offers the new release.
+It does not run the tests again, so tag a commit whose master run is
+green.

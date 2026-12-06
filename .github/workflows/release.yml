@@ -1,0 +1,134 @@
+name: Release
+
+# The release of a version tag:
+#
+#   version          the tag matches the version in src/exiflite.h
+#   build            the download zips, one per OS, and the amalgamation
+#                    zip (build.yml, the same jobs ci.yml runs on master)
+#   benchmark        performance comparison on the Linux package of this
+#                    run (benchmark.yml)
+#   publish-release  the release: the zips, the benchmark chart and its
+#                    data
+#   pages            starts pages.yml on master, so that the download
+#                    page offers the new release at once (GitHub serves
+#                    only a Pages deployment made from master, see there)
+#
+# Only build and publish: the tagged commit has already been checked by its
+# master run (ci.yml: build-test, examples, sanitizers, amalgamation,
+# strict-c99, golden), and a release should not wait for the test matrix
+# again. Tag a commit whose master run is green.
+#
+# Tags: vMAJOR.MINOR.PATCH (CONTRIBUTING.md, "Versions"). v0.0.0 is the
+# genesis tag that gives `git describe` a base to count from, not a
+# release, so it publishes nothing.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+# Read-only by default; only the publishing job writes.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # never cancelled: a release upload may be in progress
+  cancel-in-progress: false
+
+jobs:
+  # CONTRIBUTING.md, "Versions": the tag vMAJOR.MINOR.PATCH on a commit
+  # whose src/exiflite.h carries exactly that version. Checked first, so a
+  # mismatched tag builds nothing.
+  version:
+    name: tag matches the header version
+    if: github.ref_name != 'v0.0.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: compare
+        run: |
+          v=$(sed -n 's/^#define EXIFLITE_VERSION_\(MAJOR\|MINOR\|PATCH\) *\([0-9]*\)$/\2/p' src/exiflite.h | paste -sd.)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version $v in src/exiflite.h"
+            exit 1
+          fi
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+
+  # Performance comparison (benchmark.yml) on the Linux package this run
+  # built -- so the chart belongs to exactly the files of the release.
+  benchmark:
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      artifact: exiflite-linux-${{ github.sha }}
+
+  # The release: the same contents as ci.yml's latest-dev pre-release,
+  # created once, here (not by each matrix build, racing for it).
+  publish-release:
+    name: publish release
+    needs: [build, benchmark]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: exiflite-*-${{ github.sha }}
+          merge-multiple: true
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: benchmark-${{ github.sha }}
+          path: bench
+
+      - name: release notes
+        run: |
+          {
+            echo "exiflite for Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC; plus \`lib/libexiflite.a\`, a static library for MinGW-w64). Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity."
+            echo
+            echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
+            echo
+            echo "Performance comparison with Perl ExifTool, lexiftool and Exiv2 for this build: \`benchmark.svg\` and \`results.json\` below (the chart of the latest snapshot: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/)."
+          } > notes.md
+
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # created once, here, as a draft with all its assets, then
+          # published -- the page never shows it without its zips; the
+          # generated notes (the commits since the previous tag) follow
+          gh release create "$GITHUB_REF_NAME" dist/*.zip bench/benchmark.svg bench/benchmark-dark.svg bench/results.json \
+            --draft --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  # The Pages site, rebuilt once the release is out: its download page lists
+  # the latest release first, so the new one appears at once rather than
+  # with the next push to master. Not deployed from here: GitHub serves only
+  # a Pages deployment made from master, and this run belongs to the tag --
+  # so this job starts pages.yml on master (workflow_dispatch; its defaults:
+  # the development build from latest-dev as it stands, the chart the site
+  # already shows). A dispatch with the GITHUB_TOKEN does start a run.
+  pages:
+    name: refresh the Pages site
+    needs: publish-release
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: start pages.yml on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml -R "$GITHUB_REPOSITORY" --ref master

@@ -206,13 +206,15 @@ the in-process block and writes the report again; its variables are
 `BENCH_API_SECONDS`.
 
 In CI the comparison is a job of the CI workflow (`.github/workflows/ci.yml`,
-which calls `benchmark.yml`) on every push to master. It measures the
+which calls `benchmark.yml`) on every push to master, and of the release
+workflow (`release.yml`) on a version tag. It measures the
 executable of the Linux download zip built in the same run -- so the chart
 belongs to exactly what that run publishes -- and runs alongside the tests;
 it downloads lexiftool's Linux executable and C API package from
 lexiftool's latest-dev pre-release, installs Exiv2 (tool and library) from
 the runner's package archive, links the in-process programs against the
 static library of the same download zip, writes the tables into the job summary and keeps the results
-as a run artifact. `.github/workflows/pages.yml` then publishes the chart
-and tables as the Pages site, and the zips go out with the chart as the
-latest-dev pre-release.
+as a run artifact. The zips go out with the chart as the latest-dev
+pre-release (on a tag: the release), and `.github/workflows/pages.yml`
+then publishes the chart and tables as the Pages site, next to the
+download page.

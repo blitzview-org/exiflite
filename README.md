@@ -13,9 +13,12 @@ It is a C99 library and a command-line tool; JPEG is the first format.
 
 ## Download
 
-The [latest-dev pre-release](../../releases/tag/latest-dev) holds a build of
-the newest commit on master, tagged versions are on the
-[releases page](../../releases). Each `exiflite-<platform>-<version>.zip`
+[Prebuilt zips for Linux, macOS and Windows](https://blitzview-org.github.io/exiflite/download/)
+-- the page offers the latest release and the development build, a
+snapshot of the latest commit on master rebuilt on every push, each with
+size and SHA-256; `exiflite -ver -v` prints the build's identity. All
+versions are on the [releases page](../../releases). Each
+`exiflite-<platform>-<version>.zip`
 contains the command-line tool, the static and the shared library with
 CMake and pkg-config files, the header and the license (Linux x86-64, macOS
 universal, Windows x64). The Windows libraries are built with MSVC; the

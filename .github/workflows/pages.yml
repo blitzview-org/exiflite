@@ -1,16 +1,56 @@
 name: Pages
 
 # The repository's GitHub Pages site, https://<owner>.github.io/<repo>/:
-# the performance comparison (index.html, benchmark.svg, benchmark-dark.svg,
-# results.json), from the benchmark-<sha> artifact of the calling run.
-# Reusable only; ci.yml calls it on master once the benchmark is done.
+#
+#   index.html, benchmark.svg, benchmark-dark.svg, results.json
+#                      the performance comparison (tools/bench_report.lua,
+#                      from the run's benchmark-<sha> artifact)
+#   download/          the download zips: file, size, SHA-256, direct link
+#                      (tools/download_pages.lua), first those of the
+#                      latest release (fetched from it; none yet: the
+#                      section is left out), then those of the latest-dev
+#                      pre-release, the development build
+#
+# A deployment replaces the whole site, so every deployment builds all of
+# it. GitHub serves only a deployment made from master (one from a tag is
+# accepted, reported as a success and never served), so every caller runs
+# on master:
+#   ci.yml             on master, after publish-latest-dev: the development
+#                      build's zips are the run's artifacts, i.e. exactly
+#                      the files that job has just attached to latest-dev --
+#                      the links on the page resolve from the moment they
+#                      go up
+#   workflow_dispatch  started on master by release.yml once a release is
+#                      out (or by hand): the new release on the download
+#                      page at once; the development build's zips come
+#                      from latest-dev as it stands and the chart is the one
+#                      the site already shows, that of the development
+#                      snapshot (both inputs default to true here)
 #
 # Needs, once, in the repository settings: Pages -> Build and deployment ->
-# Source: GitHub Actions. Until then the deployment fails, and with it this
-# job; the benchmark itself is not affected.
+# Source: GitHub Actions.
 
 on:
   workflow_call:
+    inputs:
+      from_release:
+        description: take the development build's zips from the published latest-dev pre-release instead of this run's artifacts
+        type: boolean
+        default: false
+      chart_from_site:
+        description: keep the benchmark page the site already shows instead of this run's benchmark report
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      from_release:
+        description: take the development build's zips from the published latest-dev pre-release (a manual run has no artifacts of its own)
+        type: boolean
+        default: true
+      chart_from_site:
+        description: keep the benchmark page the site already shows (a manual run has no benchmark report of its own)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -31,16 +71,79 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7    # tools/download_pages.lua
+
+      - name: install Lua
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends lua5.4
+
+      - name: the chart, from the site as it stands
+        # the four files the benchmark page consists of; should the site be
+        # unreachable (or not exist yet), this run's own report follows
+        id: chart_site
+        if: inputs.chart_from_site
+        continue-on-error: true
+        run: |
+          url="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+          mkdir -p bench
+          for f in index.html benchmark.svg benchmark-dark.svg results.json; do
+            curl -fsSL --retry 3 -o "bench/$f" "$url/$f"
+          done
+
+      - name: the chart, from this run
+        if: ${{ !inputs.chart_from_site || steps.chart_site.outcome == 'failure' }}
+        uses: actions/download-artifact@v8
         with:
           name: benchmark-${{ github.sha }}
           path: bench
 
+      - name: the zips of the latest release
+        # `gh release view` without a tag: the latest release, never a
+        # pre-release (latest-dev) or a draft; none yet -> no section
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null); then
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -p 'exiflite-*.zip' -D rel
+            echo "$tag" > rel.tag
+          else
+            echo "no release yet"
+          fi
+
+      - name: the zips, from this run
+        if: ${{ !inputs.from_release }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: exiflite-*-${{ github.sha }}
+          merge-multiple: true
+          path: dist
+
+      - name: the zips, from the latest-dev pre-release
+        if: inputs.from_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download latest-dev -R "$GITHUB_REPOSITORY" -p 'exiflite-*.zip' -D dist
+
       - name: the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_RELEASE: ${{ inputs.from_release }}
         run: |
           mkdir site
           cp bench/index.html bench/benchmark.svg bench/benchmark-dark.svg bench/results.json site/
-          ls -l site
+          # per section the commit the zips were built from, and its date
+          sections=()
+          if [ -s rel.tag ]; then
+            tag=$(cat rel.tag)
+            info=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq '.sha + " " + .commit.committer.date')
+            sections+=(--tag "$tag" --title "Latest release" --commit "${info%% *}" --date "${info#* }" rel/*.zip)
+          fi
+          if [ "$FROM_RELEASE" = true ]; then ref=latest-dev; else ref=$GITHUB_SHA; fi
+          info=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq '.sha + " " + .commit.committer.date')
+          sections+=(--tag latest-dev --title "Development build" --commit "${info%% *}" --date "${info#* }" dist/*.zip)
+          lua5.4 tools/download_pages.lua site "${sections[@]}"
+          ls -lR site
 
       - uses: actions/configure-pages@v6
 

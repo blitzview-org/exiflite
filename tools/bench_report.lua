@@ -415,7 +415,9 @@ writeFile('index.html', table.concat({
         .. '<img src="benchmark.svg" alt="Performance comparison of exiflite with Perl ExifTool"></picture></a></p>',
     table.concat(html, '\n'),
     '<p>Raw data: <a href="results.json">results.json</a>. How it is measured: '
-        .. '<a href="https://github.com/blitzview-org/exiflite/blob/master/doc/benchmark.md">doc/benchmark.md</a>.</p>',
+        .. '<a href="https://github.com/blitzview-org/exiflite/blob/master/doc/benchmark.md">doc/benchmark.md</a>. '
+        .. '<a href="download/">Downloads</a> (the latest release, and the build measured here: '
+        .. '<a href="https://github.com/blitzview-org/exiflite/releases/tag/latest-dev">latest-dev</a>).</p>',
     '</body></html>' }, '\n') .. '\n')
 
 -- SVG -----------------------------------------------------------------------------

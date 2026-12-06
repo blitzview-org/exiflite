@@ -6,8 +6,8 @@ name: Benchmark
 # ratios between them hold although the absolute times of a shared runner
 # vary. The result -- Markdown tables, the bar charts benchmark.svg /
 # benchmark-dark.svg, index.html and results.json -- goes into the job
-# summary and a run artifact; on master the Pages job then publishes it
-# (pages.yml).
+# summary and a run artifact; the caller attaches it to the release it
+# publishes, and on master the Pages job publishes it (pages.yml).
 #
 # lexiftool is lexiftool's standalone Linux executable from its latest-dev
 # pre-release (github.com/blitzview-org/lexiftool). When that download
@@ -23,8 +23,9 @@ name: Benchmark
 # (apt) and exiflite's static library from the Linux package of the run.
 #
 # Not a workflow of its own: the CI workflow (ci.yml) calls it on a push
-# to master with the Linux package of the same run, so the chart belongs to
-# exactly the executable the run publishes; a push gives one run, CI.
+# to master, the release workflow (release.yml) on a version tag, each with
+# the Linux package of the same run, so the chart belongs to exactly the
+# executable the run publishes.
 
 on:
   workflow_call:
