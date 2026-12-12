@@ -8,9 +8,8 @@ name: CI
 #   examples       the FFmpeg example and its test against Perl ExifTool,
 #                  Linux only
 #   sanitizers     a Debug build with EXIFLITE_SANITIZE on, Linux only
-#   amalgamation   collects dist/exiflite.c + dist/exiflite.h and builds
-#                  and tests the library from those two files alone; also
-#                  checks that man/ is what doc/ generates (make check-man)
+#   man            checks that man/ and the help text are what doc/
+#                  generates (make check-man)
 #   strict-c99     a strict -std=c99 build (-Wall -Wextra -pedantic -Werror)
 #   golden         the CLI golden tests (doc/cli-tests.md), on every OS:
 #                  builds the reference from the vendored Perl exiftool,
@@ -19,8 +18,7 @@ name: CI
 #                  fail)
 #   build          on a push to master, alongside the tests: the download
 #                  zips, one per OS, built and checked on that OS, the
-#                  MinGW-w64 library of the Windows zip and the
-#                  amalgamation zip (build.yml)
+#                  MinGW-w64 library of the Windows zip (build.yml)
 #   benchmark      on a push to master, as soon as the Linux package is
 #                  there: the performance comparison of exactly that
 #                  executable (benchmark.yml)
@@ -67,6 +65,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
+
+      - name: zlib (Windows, vcpkg)
+        # a static zlib against the dynamic C runtime, found through ZLIB_ROOT
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install zlib:x64-windows-static-md
+          echo "ZLIB_ROOT=$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows-static-md" >> "$GITHUB_ENV"
 
       - name: configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -122,8 +128,8 @@ jobs:
       - name: test
         run: ctest --test-dir build --output-on-failure
 
-  amalgamation:
-    name: amalgamation
+  man:
+    name: man
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -138,18 +144,6 @@ jobs:
 
       - name: man pages up to date
         run: make check-man LUA=lua5.4
-
-      - name: build the amalgamation
-        run: make amalgamation LUA=lua5.4
-
-      - name: configure against the amalgamation
-        run: cmake -S . -B build-amalg -DEXIFLITE_AMALGAMATION=ON
-
-      - name: build
-        run: cmake --build build-amalg
-
-      - name: test
-        run: ctest --test-dir build-amalg --output-on-failure
 
   strict-c99:
     name: strict-c99
@@ -203,6 +197,14 @@ jobs:
       - name: install luv
         run: luarocks install luv
 
+      - name: zlib (Windows, vcpkg)
+        # a static zlib against the dynamic C runtime, found through ZLIB_ROOT
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install zlib:x64-windows-static-md
+          echo "ZLIB_ROOT=$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows-static-md" >> "$GITHUB_ENV"
+
       - name: build exiflite
         run: |
           cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
@@ -252,7 +254,7 @@ jobs:
 
   # The download zips (build.yml: the MinGW-w64 library, then per OS the
   # tool, the libraries, the header, the CMake and pkg-config files, checked
-  # on that OS; the amalgamation zip). On a push to master only, alongside
+  # on that OS). On a push to master only, alongside
   # the tests; the publishing jobs below attach them to the latest-dev
   # pre-release.
   build:
@@ -318,8 +320,6 @@ jobs:
             echo "Automatically built from the latest commit on master ($identity). Not a release: see the Releases page for tagged versions."
             echo
             echo "Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity. Platforms: Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC; plus \`lib/libexiflite.a\`, a static library for MinGW-w64)."
-            echo
-            echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
             echo
             echo "[Performance comparison with Perl ExifTool, lexiftool and Exiv2](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/) for this build; its data: \`results.json\` below."
           } > notes.md

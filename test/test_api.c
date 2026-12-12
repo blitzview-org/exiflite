@@ -120,6 +120,9 @@ typedef struct jpeg_opts {
     int      xmp;
     size_t   padding;      /* bytes of unknown APP4 blocks before the SOF */
     int      truncate_at;  /* > 0: cut the file there */
+    const char* xmp_packet; /* the XMP packet (NULL: kXmp) */
+    const buf*  tiff;       /* the TIFF block of the Exif segment (NULL: exif_block) */
+    const buf*  segments;   /* raw segments right after the SOI (NULL: none) */
 } jpeg_opts;
 
 static const char kXmp[] =
@@ -143,17 +146,22 @@ static buf make_jpeg(const jpeg_opts* o)
     buf j = { 0, 0, 0 }, s;
     put8(&j, 0xFF);
     put8(&j, 0xD8);
+    if (o->segments)
+        put(&j, o->segments->p, o->segments->len);
     if (o->exif) {
         memset(&s, 0, sizeof s);
         put(&s, "Exif\0\0", 6);
-        exif_block(&s, o->orientation);
+        if (o->tiff)
+            put(&s, o->tiff->p, o->tiff->len);
+        else
+            exif_block(&s, o->orientation);
         segment(&j, 0xE1, &s);
         free(s.p);
     }
     if (o->xmp) {
         memset(&s, 0, sizeof s);
         put(&s, "http://ns.adobe.com/xap/1.0/\0", 29);
-        putstr(&s, kXmp);
+        putstr(&s, o->xmp_packet ? o->xmp_packet : kXmp);
         segment(&j, 0xE1, &s);
         free(s.p);
     }
@@ -275,7 +283,7 @@ static void check_full_result(const exiflite_info* r, int with_xmp)
 
 static void test_complete(void)
 {
-    jpeg_opts o = { 1, 6, 1, 0, 0 };
+    jpeg_opts o = { 1, 6, 1, 0, 0, NULL, NULL, NULL };
     buf       j = make_jpeg(&o);
     exiflite* h = exiflite_new(S_COUNT, kTags, 0);
     int       rc;
@@ -309,7 +317,7 @@ static void test_needs(void)
 {
     /* 200 KB of vendor blocks before the SOF: several needs, read
      * sequentially (each need continues the held bytes) */
-    jpeg_opts            o = { 1, 1, 0, 200000, 0 };
+    jpeg_opts            o = { 1, 1, 0, 200000, 0, NULL, NULL, NULL };
     buf                  j = make_jpeg(&o);
     exiflite*            h = exiflite_new(S_COUNT, kTags, 0);
     exiflite_need        need;
@@ -338,7 +346,7 @@ static void test_needs(void)
 
 static void test_truncated(void)
 {
-    jpeg_opts o = { 1, 6, 1, 0, 60 };   /* cut inside the Exif segment */
+    jpeg_opts o = { 1, 6, 1, 0, 60, NULL, NULL, NULL };   /* cut inside the Exif segment */
     buf       j = make_jpeg(&o);
     exiflite* h = exiflite_new(S_COUNT, kTags, 0);
     int       rc = exiflite_read_mem(h, j.p, j.len);
@@ -355,7 +363,7 @@ static void test_unsupported(void)
 {
     static const unsigned char  png[16] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
     static const exiflite_tagid req[2] = { EXIFLITE_Orientation, EXIFLITE_ImageWidth };
-    jpeg_opts                   o = { 1, 3, 0, 0, 0 };
+    jpeg_opts                   o = { 1, 3, 0, 0, 0, NULL, NULL, NULL };
     buf                         j = make_jpeg(&o);
     exiflite*                   h = exiflite_new(2, req, 0);
     const exiflite_info*        r;
@@ -411,9 +419,390 @@ static void test_xmp_packet(void)
     exiflite_free(h);
 }
 
+/* The date tags of a JPEG: certainly absent where nothing can hold them,
+ * xmp:CreateDate read when EXIF has no CreateDate, a property ExifTool may
+ * name CreateDate otherwise doubted. */
+static void test_dates(void)
+{
+    static const exiflite_tagid req[5] = { EXIFLITE_DateTimeOriginal, EXIFLITE_CreateDate,
+                                           EXIFLITE_MediaCreateDate, EXIFLITE_CreationDate,
+                                           EXIFLITE_OffsetTimeOriginal };
+    static const char xmp_create[] =
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+        " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+        "<rdf:Description rdf:about='' xmlns:xmp='http://ns.adobe.com/xap/1.0/'"
+        " xmp:CreateDate='2024-06-01T10:20:30+02:00'/></rdf:RDF></x:xmpmeta>";
+    static const char xmp_other[] =
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+        " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+        "<rdf:Description rdf:about='' xmlns:foo='http://example.com/foo/'>"
+        "<foo:Create rdf:parseType='Resource'><foo:Date>2024</foo:Date></foo:Create>"
+        "</rdf:Description></rdf:RDF></x:xmpmeta>";
+    static const char xmp_dcterms[] =
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+        " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+        "<rdf:Description rdf:about='' xmlns:dcterms='http://purl.org/dc/terms/'"
+        " dcterms:created='2001-02-03T04:05:06'/></rdf:RDF></x:xmpmeta>";
+    jpeg_opts            o;
+    buf                  j;
+    exiflite*            h = exiflite_new(5, req, 0);
+    const exiflite_info* r;
+    int                  i;
+
+    /* no EXIF, XMP or IPTC: all certainly absent */
+    memset(&o, 0, sizeof o);
+    o.orientation = 1;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_COMPLETE);
+    r = exiflite_result(h);
+    for (i = 0; i < 5; ++i)
+        CHECK(slot(r, i)->count == 0 && slot(r, i)->exact);
+    free(j.p);
+
+    /* EXIF with a DateTimeOriginal, XMP with dc:subject only */
+    o.exif = o.xmp = 1;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_COMPLETE);
+    r = exiflite_result(h);
+    CHECK(value_is(slot(r, 0), 0, "2025:05:03 14:22:07"));
+    for (i = 1; i < 4; ++i)
+        CHECK(slot(r, i)->count == 0 && slot(r, i)->exact);
+    free(j.p);
+
+    /* the plain xmp:CreateDate, converted as ExifTool does */
+    o.exif = 0;
+    o.xmp_packet = xmp_create;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_COMPLETE);
+    r = exiflite_result(h);
+    CHECK(value_is(slot(r, 1), 0, "2024:06:01 10:20:30+02:00") && slot(r, 1)->exact);
+    CHECK(strcmp(slot(r, 1)->group[1], "XMP-xmp") == 0);
+    free(j.p);
+
+    /* a structure ExifTool names CreateDate (Create/Date): doubted */
+    o.xmp_packet = xmp_other;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_INCOMPLETE);
+    r = exiflite_result(h);
+    CHECK(!slot(r, 1)->exact && slot(r, 0)->exact && slot(r, 2)->exact);
+    free(j.p);
+
+    /* dcterms:created, which ExifTool names CreateDate: doubted */
+    o.xmp_packet = xmp_dcterms;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_INCOMPLETE);
+    r = exiflite_result(h);
+    CHECK(!slot(r, 1)->exact && slot(r, 0)->exact && slot(r, 2)->exact);
+    free(j.p);
+    exiflite_free(h);
+}
+
+/* A TIFF block with only a GPS IFD: GPSAltitudeRef in the given format
+ * and value, GPSAltitude 64/1. Layout: 8 IFD0 (1 entry), 26 GPS IFD
+ * (2 entries), 56 the rational. */
+static buf gps_block(unsigned ref_type, unsigned long ref)
+{
+    buf b = { 0, 0, 0 };
+    putstr(&b, "II");
+    put16le(&b, 42);
+    put32le(&b, 8);
+    put16le(&b, 1);
+    ifd_entry(&b, 0x8825, 4, 1, 26);
+    put32le(&b, 0);
+    put16le(&b, 2);
+    ifd_entry(&b, 0x0005, ref_type, 1, ref);
+    ifd_entry(&b, 0x0006, 5, 1, 56);
+    put32le(&b, 0);
+    put32le(&b, 64);
+    put32le(&b, 1);
+    return b;
+}
+
+static void test_gps_altitude_ref(void)
+{
+    static const exiflite_tagid req[1] = { EXIFLITE_GPSAltitude };
+    /* format, value; the expected value and -n value (NULL: doubted) */
+    static const struct {
+        unsigned      type;
+        unsigned long ref;
+        const char*   value;
+        const char*   num;
+    } cases[] = {
+        { 1, 0, "64 m Above Sea Level", "64" },
+        { 3, 0, "64 m Above Sea Level", "64" },     /* int16u, as Samsung writes it */
+        { 3, 1, "64 m Below Sea Level", "-64" },
+        { 4, 4, "64 m Below Sea Level", "-64" },    /* Unknown (4): by the sign */
+        { 8, 0xFFFF, "64 m Below Sea Level", "-64" }, /* int16s -1 */
+        { 7, 0, NULL, NULL },                       /* undef: not understood */
+    };
+    exiflite*            h = exiflite_new(1, req, 0);
+    const exiflite_info* r;
+    size_t               i;
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        jpeg_opts o;
+        buf       t = gps_block(cases[i].type, cases[i].ref), j;
+        memset(&o, 0, sizeof o);
+        o.exif = 1;
+        o.tiff = &t;
+        j = make_jpeg(&o);
+        if (cases[i].value) {
+            CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_COMPLETE);
+            r = exiflite_result(h);
+            CHECK(value_is(slot(r, 0), 0, cases[i].value));
+            CHECK(num_is(slot(r, 0), 0, cases[i].num));
+            CHECK(strcmp(slot(r, 0)->group[0], "Composite") == 0);
+        } else {
+            CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_INCOMPLETE);
+            r = exiflite_result(h);
+            CHECK(!slot(r, 0)->exact);
+        }
+        free(t.p);
+        free(j.p);
+    }
+    exiflite_free(h);
+}
+
+/* An APP2 FPXR segment: the 7-byte header of the given type, then body. */
+static void fpxr_segment(buf* b, unsigned type, const buf* body)
+{
+    buf s = { 0, 0, 0 };
+    put(&s, "FPXR\0\0", 6);
+    put8(&s, type);
+    put(&s, body->p, body->len);
+    segment(b, 0xE2, &s);
+    free(s.p);
+}
+
+/* Two FPXR segments: a contents list with one stream of the given name
+ * (ASCII, as UTF-16LE) and that stream: a little-endian property set
+ * whose only property is a dictionary naming property 0x100 `dict`. */
+static buf fpxr_segments(const char* name, const char* dict)
+{
+    buf      out = { 0, 0, 0 }, list = { 0, 0, 0 }, data = { 0, 0, 0 }, ps = { 0, 0, 0 };
+    unsigned i, n = (unsigned)strlen(dict) + 1;
+    /* the property set: header (48 bytes), section at 48 with one entry
+     * whose value (at section offset 16) is the dictionary */
+    put8(&ps, 0xFE);
+    put8(&ps, 0xFF);
+    for (i = 2; i < 44; ++i)
+        put8(&ps, i == 24 ? 1 : 0);
+    put32le(&ps, 48);
+    put32le(&ps, 16 + 12 + n);   /* section size */
+    put32le(&ps, 1);
+    put32le(&ps, 0);             /* property 0: the dictionary */
+    put32le(&ps, 16);
+    put32le(&ps, 1);             /* one entry */
+    put32le(&ps, 0x100);
+    put32le(&ps, n);
+    put(&ps, dict, n);
+    /* the contents list */
+    put16be(&list, 1);
+    put16be(&list, (unsigned)(ps.len >> 16));
+    put16be(&list, (unsigned)ps.len);
+    put8(&list, 0);
+    put16le(&list, '/');
+    for (i = 0; name[i]; ++i)
+        put16le(&list, (unsigned char)name[i]);
+    put16le(&list, 0);
+    fpxr_segment(&out, 1, &list);
+    /* the stream data: index 0, offset 0 */
+    put16be(&data, 0);
+    put32le(&data, 0);
+    put(&data, ps.p, ps.len);
+    fpxr_segment(&out, 2, &data);
+    free(list.p);
+    free(data.p);
+    free(ps.p);
+    return out;
+}
+
+static void test_flashpix(void)
+{
+    static const exiflite_tagid req[2] = { EXIFLITE_DateTimeOriginal, EXIFLITE_CreateDate };
+    /* stream name, dictionary name, whether the read is complete */
+    static const struct {
+        const char* name;
+        const char* dict;
+        int         complete;
+    } cases[] = {
+        { "\x05" "Extension List", "", 1 },           /* an empty name names no tag */
+        { "\x05" "Extension List", "CreateDate", 0 }, /* FlashPix:CreateDate */
+        { "\x05" "Audio Info", "my thing", 0 },       /* any name: doubted */
+        { "\x05" "Image Info", "", 0 },               /* DateTimeOriginal, CreateDate */
+        { "\x05" "Image Info 000000", "", 0 },
+        { "Image Info", "CreateDate", 1 },            /* not a table name */
+        { "\x05" "Screen Nail_0123456789abcdef", "CreateDate", 1 },
+    };
+    exiflite* h = exiflite_new(2, req, 0);
+    size_t    i;
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        jpeg_opts o;
+        buf       segs = fpxr_segments(cases[i].name, cases[i].dict), j;
+        memset(&o, 0, sizeof o);
+        o.exif = 1;
+        o.orientation = 1;
+        o.segments = &segs;
+        j = make_jpeg(&o);
+        CHECK(exiflite_read_mem(h, j.p, j.len)
+              == (cases[i].complete ? EXIFLITE_COMPLETE : EXIFLITE_INCOMPLETE));
+        free(segs.p);
+        free(j.p);
+    }
+    exiflite_free(h);
+}
+
+/* An extended XMP segment: GUID, full size, offset, the chunk. */
+static void ext_segment(buf* b, const char* guid, const char* pkt, size_t size, size_t off,
+                        size_t len)
+{
+    buf s = { 0, 0, 0 };
+    put(&s, "http://ns.adobe.com/xmp/extension/\0", 35);
+    put(&s, guid, 32);
+    put16be(&s, (unsigned)(size >> 16));
+    put16be(&s, (unsigned)size);
+    put16be(&s, (unsigned)(off >> 16));
+    put16be(&s, (unsigned)off);
+    put(&s, pkt + off, len);
+    segment(b, 0xE1, &s);
+    free(s.p);
+}
+
+static void test_extended_xmp(void)
+{
+    static const exiflite_tagid req[2] = { EXIFLITE_CreateDate, EXIFLITE_XMP_Subject };
+    static const char guid[] = "0123456789ABCDEF0123456789ABCDEF";
+    static const char other[] = "FEDCBA9876543210FEDCBA9876543210";
+    static const char main_xmp[] =
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+        " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+        "<rdf:Description rdf:about='' xmlns:xmpNote='http://ns.adobe.com/xmp/note/'"
+        " xmpNote:HasExtendedXMP='0123456789ABCDEF0123456789ABCDEF'/></rdf:RDF></x:xmpmeta>";
+    static const char ext_xmp[] =
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+        " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+        "<rdf:Description rdf:about='' xmlns:xmp='http://ns.adobe.com/xap/1.0/'"
+        " xmp:CreateDate='2001-02-03T04:05:06'/></rdf:RDF></x:xmpmeta>";
+    /* the GUID of the chunks, whether both chunks are there; CreateDate exact */
+    static const struct {
+        const char* guid;
+        int         whole;
+        int         exact;
+    } cases[] = {
+        { guid, 1, 0 },    /* read by ExifTool: CreateDate from it */
+        { other, 1, 1 },   /* another GUID: ignored */
+        { guid, 0, 1 },    /* incomplete: ignored */
+    };
+    exiflite*            h = exiflite_new(2, req, 0);
+    const exiflite_info* r;
+    size_t               i, n = sizeof ext_xmp - 1;
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        jpeg_opts o;
+        buf       segs = { 0, 0, 0 }, j;
+        ext_segment(&segs, cases[i].guid, ext_xmp, n, 0, 100);
+        if (cases[i].whole)
+            ext_segment(&segs, cases[i].guid, ext_xmp, n, 100, n - 100);
+        memset(&o, 0, sizeof o);
+        o.xmp = 1;
+        o.xmp_packet = main_xmp;
+        o.segments = &segs;
+        j = make_jpeg(&o);
+        CHECK(exiflite_read_mem(h, j.p, j.len)
+              == (cases[i].exact ? EXIFLITE_COMPLETE : EXIFLITE_INCOMPLETE));
+        r = exiflite_result(h);
+        CHECK(slot(r, 0)->exact == cases[i].exact);
+        CHECK(slot(r, 1)->exact);
+        free(segs.p);
+        free(j.p);
+    }
+    exiflite_free(h);
+}
+
+/* EXIF's Orientation and XMP-tiff's have priority 0: the first found wins,
+ * so an XMP segment before the Exif one decides it. */
+static void test_orientation_order(void)
+{
+    static const exiflite_tagid req[1] = { EXIFLITE_Orientation };
+    static const char pkt[] =
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+        " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+        "<rdf:Description rdf:about='' xmlns:tiff='http://ns.adobe.com/tiff/1.0/'"
+        " tiff:Orientation='6'/></rdf:RDF></x:xmpmeta>";
+    exiflite*            h = exiflite_new(1, req, 0);
+    const exiflite_info* r;
+    jpeg_opts            o;
+    buf                  segs = { 0, 0, 0 }, xmp = { 0, 0, 0 }, j;
+
+    /* after the Exif segment: EXIF's Orientation */
+    memset(&o, 0, sizeof o);
+    o.exif = o.xmp = 1;
+    o.orientation = 1;
+    o.xmp_packet = pkt;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_COMPLETE);
+    r = exiflite_result(h);
+    CHECK(value_is(slot(r, 0), 0, "Horizontal (normal)") && slot(r, 0)->exact);
+    free(j.p);
+
+    /* before it: XMP-tiff's, not decided here */
+    put(&xmp, "http://ns.adobe.com/xap/1.0/\0", 29);
+    putstr(&xmp, pkt);
+    segment(&segs, 0xE1, &xmp);
+    o.xmp = 0;
+    o.segments = &segs;
+    j = make_jpeg(&o);
+    CHECK(exiflite_read_mem(h, j.p, j.len) == EXIFLITE_INCOMPLETE);
+    r = exiflite_result(h);
+    CHECK(!slot(r, 0)->exact);
+    free(j.p);
+    free(xmp.p);
+    free(segs.p);
+    exiflite_free(h);
+}
+
+/* Google HDR+ maker notes of version 2 in XMP: text that names tags after
+ * its lines ("Summary:", "Time log:" -> SummaryText, TimeLogText;
+ * "Orientation: 3" -> Orientation), encrypted and gzipped (zlib). */
+static void test_hdrp(void)
+{
+    static const exiflite_tagid req[2] = { EXIFLITE_Orientation, EXIFLITE_DateTimeOriginal };
+    static const char* const notes[2] = {
+        "SERSUALvZDVtXnAeLOrjq8Tw1r4x0rZxUO5kouAYcRX9fq4nto7KETQIU8YrAwd8",
+        "SERSUALvZDVtXnAeLOrjq8Tw1r4x0rZxUO6cROYZ6fZ9HdAJS9maIVrR4ScsTIVmJvkU",
+    };
+    exiflite*            h = exiflite_new(2, req, 0);
+    const exiflite_info* r;
+    int                  k;
+
+    for (k = 0; k < 2; ++k) {
+        char      pkt[512];
+        jpeg_opts o;
+        buf       j;
+        snprintf(pkt, sizeof pkt,
+                 "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF"
+                 " xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+                 "<rdf:Description rdf:about=''"
+                 " xmlns:GCamera='http://ns.google.com/photos/1.0/camera/'"
+                 " GCamera:hdrp_makernote='%s'/></rdf:RDF></x:xmpmeta>", notes[k]);
+        memset(&o, 0, sizeof o);
+        o.exif = o.xmp = 1;
+        o.orientation = 1;
+        o.xmp_packet = pkt;
+        j = make_jpeg(&o);
+        r = (exiflite_read_mem(h, j.p, j.len), exiflite_result(h));
+        /* the dates stay decided: the text names none */
+        CHECK(slot(r, 1)->exact);
+        CHECK(slot(r, 0)->exact == (k == 0));
+        free(j.p);
+    }
+    exiflite_free(h);
+}
+
 static void test_all_and_binary(void)
 {
-    jpeg_opts            o = { 1, 6, 1, 0, 0 };
+    jpeg_opts            o = { 1, 6, 1, 0, 0, NULL, NULL, NULL };
     buf                  j = make_jpeg(&o);
     exiflite*            h = exiflite_new(0, NULL, EXIFLITE_BINARY);
     const exiflite_info* r;
@@ -464,12 +853,13 @@ static int scan_dir(const char* dir)
 {
     DIR*           d = opendir(dir);
     struct dirent* e;
-    exiflite*      h = exiflite_new(S_COUNT, kTags, 0);
+    exiflite*      h;
     int            n = 0, complete = 0;
     if (!d) {
         fprintf(stderr, "cannot open %s\n", dir);
         return 1;
     }
+    h = exiflite_new(S_COUNT, kTags, 0);
     while ((e = readdir(d)) != NULL) {
         char   path[4096];
         size_t l = strlen(e->d_name);
@@ -500,6 +890,12 @@ int main(int argc, char** argv)
     test_unsupported();
     test_tag_strings();
     test_xmp_packet();
+    test_dates();
+    test_gps_altitude_ref();
+    test_flashpix();
+    test_extended_xmp();
+    test_orientation_order();
+    test_hdrp();
     test_all_and_binary();
     test_args();
     if (argc > 1 && scan_dir(argv[1]))

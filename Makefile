@@ -11,12 +11,10 @@ LUA   ?= $(shell command -v lua5.5 || command -v lua5.4 || command -v lua)
 DEBUG_DIR   := build/debug
 RELEASE_DIR := build/release
 SAN_DIR     := build/sanitize
-AMALG_DIR   := build/amalgamation
-DIST_DIR    := dist
 
 VERSION = $(shell git describe --tags --always --long --dirty --match 'v*' 2>/dev/null || echo Unknown)
 
-.PHONY: help build release test test-release sanitize amalgamation test-amalgamation \
+.PHONY: help build release test test-release sanitize \
         test-strict test-locales check test-cli-gen test-cli-perl test-cli \
         corpus-fetch test-corpus-gen test-corpus-perl test-corpus bench man check-man \
         install uninstall clean
@@ -43,15 +41,6 @@ sanitize: ## Unit tests with AddressSanitizer and UBSan
 	$(CMAKE) --build $(SAN_DIR)
 	$(CTEST) --test-dir $(SAN_DIR) --output-on-failure
 
-amalgamation: ## dist/exiflite.c + dist/exiflite.h (needs Lua)
-	@mkdir -p $(DIST_DIR)
-	$(LUA) tools/amalgamate.lua $(DIST_DIR) "$(VERSION)"
-
-test-amalgamation: amalgamation ## Unit tests on the library built from dist/
-	$(CMAKE) -S . -B $(AMALG_DIR) -DCMAKE_BUILD_TYPE=Debug -DEXIFLITE_AMALGAMATION=ON
-	$(CMAKE) --build $(AMALG_DIR)
-	$(CTEST) --test-dir $(AMALG_DIR) --output-on-failure
-
 test-strict: ## Strict ISO C99 build, warnings as errors
 	$(CMAKE) -S . -B build/strict -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_STANDARD=99 \
 	    -DCMAKE_C_EXTENSIONS=OFF -DCMAKE_C_FLAGS="-Wall -Wextra -pedantic -Werror"
@@ -62,7 +51,7 @@ test-locales: build ## Unit tests under the C and a German locale
 	LC_ALL=C $(CTEST) --test-dir $(DEBUG_DIR) --output-on-failure
 	LC_ALL=de_DE.UTF-8 $(CTEST) --test-dir $(DEBUG_DIR) --output-on-failure
 
-check: test sanitize test-amalgamation test-strict test-locales check-man ## Everything above
+check: test sanitize test-strict test-locales check-man ## Everything above
 
 # Man pages: man/exiflite.1 and man/exiflite.3 are generated from doc/cli.md
 # and doc/api.md by tools/gen_man.lua and committed, so building and
@@ -160,7 +149,8 @@ test-corpus: release ## Corpus run: exiflite against the reference
 # libraries in process (tools/bench_api.sh): Image::ExifTool, exiflite (the
 # release build, installed to build/bench-api/exiflite), lexiftool when
 # BENCH_LEXIFTOOL_CAPI names the folder of its C API package, libexiv2 when
-# BENCH_EXIV2_API is 1 (pkg-config exiv2); BENCH_API_SECONDS per case and
+# BENCH_EXIV2_API is 1 (pkg-config exiv2), libexif when BENCH_LIBEXIF_API is
+# 1 (pkg-config libexif); BENCH_API_SECONDS per case and
 # library. Results in build/bench/. Needs hyperfine, jq, Lua, a C and a C++
 # compiler and the vendor/exiftool submodule; not part of `check`.
 BENCH_LEXIFTOOL ?=
@@ -169,13 +159,15 @@ BENCH_RUNS ?= 20
 BENCH_PERL ?= perl -Ivendor/exiftool/lib vendor/exiftool/exiftool
 BENCH_LEXIFTOOL_CAPI ?=
 BENCH_EXIV2_API ?=
+BENCH_LIBEXIF_API ?=
 BENCH_API_SECONDS ?= 3
 
-bench: release ## Performance comparison in build/bench (BENCH_LEXIFTOOL=..., BENCH_EXIV2=..., BENCH_LEXIFTOOL_CAPI=..., BENCH_EXIV2_API=1, BENCH_RUNS=n)
+bench: release ## Performance comparison in build/bench (BENCH_LEXIFTOOL=..., BENCH_EXIV2=..., BENCH_LEXIFTOOL_CAPI=..., BENCH_EXIV2_API=1, BENCH_LIBEXIF_API=1, BENCH_RUNS=n)
 	BENCH_LUA="$(LUA)" BENCH_EXIV2='$(BENCH_EXIV2)' tools/bench_cli.sh build/bench '$(BENCH_PERL)' $(RELEASE_DIR)/exiflite '$(BENCH_LEXIFTOOL)' $(BENCH_RUNS)
 	rm -rf build/bench-api && cmake --install $(RELEASE_DIR) --prefix build/bench-api/exiflite >/dev/null
-	BENCH_LUA="$(LUA)" BENCH_EXIV2_API='$(BENCH_EXIV2_API)' BENCH_API_SECONDS='$(BENCH_API_SECONDS)' \
+	BENCH_LUA="$(LUA)" BENCH_EXIV2_API='$(BENCH_EXIV2_API)' BENCH_LIBEXIF_API='$(BENCH_LIBEXIF_API)' \
+	    BENCH_API_SECONDS='$(BENCH_API_SECONDS)' \
 	    tools/bench_api.sh build/bench vendor/exiftool/lib build/bench-api/exiflite '$(BENCH_LEXIFTOOL_CAPI)'
 
 clean: ## Remove build/ and dist/
-	rm -rf build $(DIST_DIR)
+	rm -rf build dist

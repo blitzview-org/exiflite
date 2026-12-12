@@ -5,7 +5,8 @@ exiflite is measured against the Perl original, ExifTool, and against
 Lua and shipped as a single executable, and against
 [Exiv2](https://exiv2.org/), a compiled C++ reader of the same metadata
 (see [below](#exiv2)) -- as command-line tools and, [in
-process](#in-process-the-libraries), as libraries. Every push to master runs the
+process](#in-process-the-libraries), as libraries; in process also against
+[libexif](https://libexif.github.io/), the small C library for EXIF. Every push to master runs the
 comparison on a GitHub-hosted Ubuntu runner: the chart (`benchmark.svg`,
 `benchmark-dark.svg`), the tables and the raw data (`results.json`) are
 the repository's GitHub Pages site,
@@ -144,6 +145,7 @@ directory list of that run), with one small program per library in
 | Image::ExifTool (Perl) | `ImageInfo` with the tags, options `FastScan` 1 and `Duplicates` 0, in a Perl loop |
 | lexiftool | `lexiftool_image_info` with the same tags and options, one session (its C API package, shared library) |
 | libexiv2 | `ImageFactory::open`, `readMetadata`, the keys above and the image size (`pixelWidth`, `pixelHeight`) |
+| libexif | `ExifLoader` on the file, `exif_data_load_data` with `EXIF_DATA_OPTION_FOLLOW_SPECIFICATION` off (it would add the mandatory tags a file lacks, with default values), the corresponding EXIF entries (`exif_entry_get_value`; Orientation as its number); EXIF only: no XMP Subject, no IPTC Keywords, and PixelXDimension/PixelYDimension instead of the size of the JPEG frame |
 | exiflite | `exiflite_read_file` on one handle for the tags (the static library) |
 
 Each program looks at every value it gets, as a caller would. Per case
@@ -158,14 +160,17 @@ machine.
 Before the timing every library reads every file once more and lists the
 tags it found (`-check`): exiflite's values must equal Image::ExifTool's,
 or the script stops; lexiftool's are compared the same way and a
-difference is noted; Exiv2's DateTimeOriginal must equal ExifTool's.
+difference is noted; Exiv2's and libexif's DateTimeOriginal must equal
+ExifTool's.
 
 The Perl figure is the core of ExifTool without the start of perl and
 without the command-line script around it; lexiftool's likewise without
 its start. What remains between the libraries is the work per file
 itself: a general reader that parses every directory of the metadata
 (ExifTool, lexiftool, Exiv2) against one that reads only what the
-requested tags need.
+requested tags need. libexif parses the EXIF block only, and so does less
+work than exiflite, which also reads XMP, IPTC and the JPEG frame and
+decides for each tag whether its answer is ExifTool's.
 
 ## Running it yourself
 
@@ -175,11 +180,13 @@ make bench                                    # exiflite and the Perl exiftool
 make bench BENCH_LEXIFTOOL=path/to/lexiftool  # with lexiftool
 make bench BENCH_LEXIFTOOL=path/to/lexiftool BENCH_EXIV2=/usr/bin/exiv2   # all four (apt install exiv2)
 make bench BENCH_LEXIFTOOL=path/to/lexiftool BENCH_EXIV2=/usr/bin/exiv2 \
-    BENCH_LEXIFTOOL_CAPI=path/to/lexiftool-capi-linux-... BENCH_EXIV2_API=1   # and all four in process
+    BENCH_LEXIFTOOL_CAPI=path/to/lexiftool-capi-linux-... BENCH_EXIV2_API=1 \
+    BENCH_LIBEXIF_API=1                         # and all four in process, plus libexif
 ```
 
 The in-process part needs a C and a C++ compiler; for libexiv2 its
-development files (`apt install libexiv2-dev pkg-config`), for lexiftool
+development files (`apt install libexiv2-dev pkg-config`), for libexif
+its own (`apt install libexif-dev`), for lexiftool
 the folder of its C API package (`lexiftool-capi-linux-*.zip` of its
 releases). Without them it measures Image::ExifTool and exiflite.
 

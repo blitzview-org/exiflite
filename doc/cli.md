@@ -4,6 +4,7 @@
 
 ```
 exiflite [-fast] [-j] [-s | -s -s | -S] [-n] [-q] [-TAG...] FILE...
+exiflite [-fast] -G[0|1|0:1] [-s | -s -s | -S] [-n] [-q] -TAG... FILE...
 exiflite -stay_open True -@ ARGFILE
 exiflite -ver [-v]
 exiflite [-h | -help | --help]
@@ -48,7 +49,7 @@ exiftool)" goes to standard error, and the exit status is 3. A file in a
 format exiflite does not read gets no tags and such a line.
 
 The formats read are JPEG and the QuickTime family (MOV, MP4, M4V, M4A,
-3GP); a tag of the one format requested from the other (CreateDate from a
+3GP); a tag of the one format requested from the other (Rotation from a
 JPEG, Keywords from a video) is declined.
 
 ## OPTIONS
@@ -70,6 +71,14 @@ JPEG, Keywords from a video) is declined.
 `-n`
     Numerical values (ValueConv) instead of printed ones (PrintConv), as
     exiftool's **-n**.
+
+`-G`, `-G0`, `-G1`, `-G0:1`
+    Each tag with its group, as exiftool's **-G**: family 0 ("EXIF"),
+    family 1 ("ExifIFD"), or both joined with a colon, where a repeated or
+    empty group name is dropped unless the list starts with a colon
+    (**-G:0:1**). Only with tags and without **-j**: without tags exiftool
+    sorts its output by group, and with **-j** it also prints the tags of
+    the same name that a group of higher priority hides.
 
 `-q`
     No file headers and no summary line.
@@ -114,7 +123,10 @@ any other group in front of these, is declined:
   Composite tags of QuickTime's GPSCoordinates)
 - **-CreateDate**, **-MediaCreateDate** (QuickTime movie and media header,
   UTC as stored), **-CreationDate**, **-AndroidTimeZone** (QuickTime keys),
-  **-Rotation** (the matrix of the video track)
+  **-Rotation** (the matrix of the video track); in a JPEG, **-CreateDate**
+  is EXIF's or the XMP xmp:CreateDate, and **-MediaCreateDate** and
+  **-CreationDate** have no source exiflite reads (a file holding them is
+  declined)
 
 ## EXIT STATUS
 

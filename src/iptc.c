@@ -1,5 +1,6 @@
 /* exiflite -- IPTC Keywords from a Photoshop "Photoshop 3.0" APP13 block
- * (image resource 0x0404, IPTC-NAA datasets).
+ * (image resource 0x0404, IPTC-NAA datasets), and whether the block holds
+ * something else that bears on the date tags.
  *
  * The envelope record (1:90 CodedCharacterSet) decides how 2:25 Keywords
  * are encoded. Only declared UTF-8 or pure ASCII is accepted: an
@@ -95,13 +96,15 @@ static const char* iptc_check(const uint8_t* p, size_t n, int* utf8)
     return NULL;
 }
 
-static int iptc_emit(exl_ctx* c, const uint8_t* p, size_t n)
+static int iptc_emit(exl_ctx* c, const uint8_t* p, size_t n, exl_iptc_found* found)
 {
     size_t pos = 0;
     while (pos + 5 <= n && p[pos] == 0x1C) {
         int            rec = p[pos + 1], ds = p[pos + 2];
         uint16_t       l = exl_be16(p + pos + 3);
         const uint8_t* v = p + pos + 5;
+        if (rec == 2 && ds == 55)
+            found->date_created = 1;
         if (rec == 2 && ds == 25) {
             size_t b = 0, e = l;
             int    rc;
@@ -116,12 +119,14 @@ static int iptc_emit(exl_ctx* c, const uint8_t* p, size_t n)
     return EXL_OK;
 }
 
-EXIFLITE_PRIVATE int iptc_parse_app13(exl_ctx* c, const uint8_t* p, size_t n, const char** why)
+EXIFLITE_PRIVATE int iptc_parse_app13(exl_ctx* c, const uint8_t* p, size_t n, const char** why,
+                                      exl_iptc_found* found)
 {
     size_t pos = 14;   /* "Photoshop 3.0\0", checked by the caller */
     int    seen = 0;
 
     *why = NULL;
+    memset(found, 0, sizeof *found);
     while (pos < n) {
         uint16_t id;
         size_t   namelen, namefield, sizeoff, data;
@@ -146,9 +151,15 @@ EXIFLITE_PRIVATE int iptc_parse_app13(exl_ctx* c, const uint8_t* p, size_t n, co
                 return *why = "second IPTC resource", EXL_OK;
             if ((*why = iptc_check(p + data, size, &utf8)) != NULL)
                 return EXL_OK;
-            if ((rc = iptc_emit(c, p + data, size)) != EXL_OK)
+            if ((rc = iptc_emit(c, p + data, size, found)) != EXL_OK)
                 return rc;
         }
+        /* ExifTool reads EXIF (0x0422) and XMP (0x0424) resources like the
+         * segments of their own, and an ICC profile (0x040f) */
+        if (id == 0x0422 || id == 0x0424)
+            return *why = "EXIF or XMP in the Photoshop APP13", EXL_OK;
+        if (id == 0x040f)
+            found->icc = 1;
         pos = data + size + (size & 1);
     }
     return EXL_OK;

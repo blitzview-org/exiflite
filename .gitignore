@@ -1,4 +1,4 @@
-# build outputs, the amalgamation (make amalgamation)
+# build outputs, the download zips of tools/package.sh in CI (dist/)
 /build/
 /dist/
 *.o

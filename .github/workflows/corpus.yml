@@ -63,6 +63,14 @@ jobs:
       - name: install luv
         run: luarocks install luv
 
+      - name: zlib (Windows, vcpkg)
+        # a static zlib against the dynamic C runtime, found through ZLIB_ROOT
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install zlib:x64-windows-static-md
+          echo "ZLIB_ROOT=$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows-static-md" >> "$GITHUB_ENV"
+
       - name: build exiflite
         run: |
           cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release

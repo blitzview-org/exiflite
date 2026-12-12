@@ -149,14 +149,17 @@ error in the matrix.
 
 | Group | Cases |
 |---|---|
-| `read`  | every option set x { all thirteen tags, letter-case variants, no tag }, one case per JPEG image |
+| `read`  | every option set x { all sixteen tags, letter-case variants, no tag }, and every `-G` option set x { all sixteen tags, letter-case variants }, one case per JPEG image |
 | `tag`   | every tag alone with `-fast` and `-fast -j -n`, one case per JPEG image |
 | `multi` | every option set x the three tag sets over lists of two and three files |
 | `misc`  | `-ver` |
+| `video` | every option set x { the video tags, no tag }, and every `-G` option set x the video tags, over the QuickTime-family test images |
 | `neg`   | calls exiflite must decline |
 
 The option sets are `-fast` alone and combined with `-s`, `-S`, `-s -s`,
-`-j`, `-j -n`, `-n`, `-n -s`, `-q`, `-j -q`.
+`-j`, `-j -n`, `-n`, `-n -s`, `-q`, `-j -q`. The `-G` option sets, which
+only run with tags, are `-fast` with `-G`, `-G1 -s`, `-G -S`, `-G0:1 -n`
+and `-G:0:1 -s`.
 
 ## Determinism
 
@@ -209,9 +212,10 @@ archives put into `<dir>/archives/`) and never committed. Any directory of
 the form `<dir>/<Make>/<file>.jpg` works as a corpus (`CORPUS=<dir>`).
 
 Every JPEG file runs with the rows of `Cases.CORPUS` (the option and tag
-sets of the matrix): `-fast -j -n` with all thirteen tags, `-fast -s` with
-all thirteen tags, `-fast -j` with the letter-case variants, and `-fast` and
-`-fast -j -n` without a tag. The files are not
+sets of the matrix): `-fast -j -n` with all sixteen tags, `-fast -s` with
+all sixteen tags, `-fast -j` with the letter-case variants, `-fast` and
+`-fast -j -n` without a tag, `-fast -G1 -s` with all sixteen tags and
+`-fast -G` with the letter-case variants. The files are not
 copied: every call runs in the corpus directory and names its file relative
 to it (`Canon/Canon_EOS_5D.jpg`), the same for both tools. A case is named
 `<Make>~<file>`, since equal file names occur under different makes.

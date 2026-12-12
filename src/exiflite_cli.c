@@ -1,10 +1,11 @@
 /* exiflite -- the command-line tool (the exiflite executable; not
- * part of the library or the amalgamation).
+ * part of the library).
  *
  * Takes a subset of exiftool's command line and prints what exiftool
  * prints. Supported:
  *
  *   exiflite [-fast] [-j] [-s | -s -s | -S] [-n] [-q] [-TAG...] FILE...
+ *   exiflite [-fast] -G[0|1|0:1] [-s | -s -s | -S] [-n] [-q] -TAG... FILE...
  *   exiflite -ver [-v]
  *   exiflite -stay_open True -@ ARGFILE      (ARGFILE "-" = stdin)
  *   exiflite [-h | -help | --help]           (alone: the manual page;
@@ -337,15 +338,67 @@ static int exiftool_option(const char* name)
     return 0;
 }
 
+/* Whether the part of a -G option after the 'G' names group families
+ * exiflite knows: empty (family 0), or 0 and 1 separated by ':' (a
+ * leading ':' keeps identical neighbours). */
+static int group_families(const char* s)
+{
+    int digit = 0;
+    if (*s == 0)
+        return 1;
+    if (*s == ':')
+        ++s;
+    for (; *s; ++s) {
+        if (*s == '0' || *s == '1') {
+            if (digit)
+                return 0;   /* (10, 11: other families) */
+            digit = 1;
+        } else if (*s == ':' && digit) {
+            digit = 0;
+        } else {
+            return 0;
+        }
+    }
+    return digit;
+}
+
 /* ---------------------------------------------------------------------------
  * Output of a tag, a file and a call
  */
 
-static void json_tag(out* o, const char* file, const exiflite_tag* tg, int numeric)
+/* exiftool's GetGroup for -G (families: "0", "1", "0:1" ...; only 0 and 1
+ * are known here): one family's name, or several joined with ':', where
+ * identical neighbours and empty names are dropped unless the list starts
+ * with ':'. */
+static void group_name(out* o, const exiflite_tag* tg, const char* families)
+{
+    const char* last = NULL;
+    const char* p;
+    int         simplify = families[0] != ':', n = 0;
+    for (p = families; *p; ++p) {
+        const char* g;
+        if (*p == ':')
+            continue;
+        g = tg->group[*p - '0'] ? tg->group[*p - '0'] : "";
+        if (simplify && (!*g || (last && strcmp(g, last) == 0)))
+            continue;
+        if (n++)
+            out_chr(o, ':');
+        out_str(o, g);
+        last = g;
+    }
+}
+
+static void json_tag(out* o, const char* file, const exiflite_tag* tg, int numeric,
+                     const char* groups)
 {
     const exiflite_value* v = numeric ? tg->num : tg->value;
     size_t                k;
     out_str(o, ",\n  \"");
+    if (groups) {
+        group_name(o, tg, groups);
+        out_chr(o, ':');
+    }
     out_str(o, tg->name);
     out_str(o, "\": ");
     if (tg->count == 1) {
@@ -361,13 +414,29 @@ static void json_tag(out* o, const char* file, const exiflite_tag* tg, int numer
     out_chr(o, ']');
 }
 
-static void text_tag(out* o, const exiflite_tag* tg, int shortfmt, int numeric)
+static void text_tag(out* o, const exiflite_tag* tg, int shortfmt, int numeric,
+                     const char* groups)
 {
     const char* label = shortfmt ? tg->name : tg->desc;
+    size_t      wid = 32;
+    if (groups) {
+        /* sprintf("%-15s ", "[$group]"); a longer group shortens the
+         * padding of the label (-S: "[$group] ") */
+        size_t start = o->len, gl;
+        out_chr(o, '[');
+        group_name(o, tg, groups);
+        out_chr(o, ']');
+        gl = o->len - start;
+        if (shortfmt < 2)
+            for (; gl < 15; ++gl)
+                out_chr(o, ' ');
+        out_chr(o, ' ');
+        wid = gl > 15 ? 32 - (gl - 15) : 32;
+    }
     out_str(o, label);
     if (shortfmt < 2) {
         size_t l = strlen(label);
-        for (; l < 32; ++l)
+        for (; l < wid; ++l)
             out_chr(o, ' ');
     }
     out_str(o, ": ");
@@ -463,9 +532,9 @@ static int run_all(const char** files, int nfiles, int json, int shortfmt, int n
                     unsure = 1;
                     continue;
                 }
-                json_tag(&g_cmd.so, file, tg, numeric);
+                json_tag(&g_cmd.so, file, tg, numeric, NULL);
             } else {
-                text_tag(&g_cmd.so, tg, shortfmt, numeric);
+                text_tag(&g_cmd.so, tg, shortfmt, numeric, NULL);
             }
         }
         if (json)
@@ -509,6 +578,7 @@ static int run_command(int argc, const char* const* argv)
     const char**    files;
     int             ntags = 0, nfiles = 0, i, f;
     int          json = 0, shortfmt = 0, numeric = 0, quiet = 0, ver = 0, verbose = 0;
+    const char*  groups = NULL;   /* -G: the group families to show */
     exiflite*    h;
 
     command_free();
@@ -540,6 +610,9 @@ static int run_command(int argc, const char* const* argv)
             ver = 1;
         } else if (strcmp(a, "-v") == 0) {
             verbose = 1;
+        } else if (a[1] == 'G' && group_families(a + 2)) {
+            /* -G is -G0 */
+            groups = a[2] ? a + 2 : "0";
         } else if (exiftool_option(a + 1)) {
             declined_args("option %s is not supported", a);
         } else {
@@ -567,7 +640,7 @@ static int run_command(int argc, const char* const* argv)
     }
 
     if (ver) {
-        if (ntags || nfiles || json || shortfmt || numeric || quiet)
+        if (ntags || nfiles || json || shortfmt || numeric || quiet || groups)
             declined_args("-ver with other arguments is not supported");
         if (verbose)
             printf("exiflite %s\nExifTool-compatible output of ExifTool %s\n",
@@ -589,8 +662,17 @@ static int run_command(int argc, const char* const* argv)
         fputs("exiflite: out of memory\n", stderr);
         return 1;
     }
-    if (ntags == 0)
+    /* (-j turns on exiftool's Duplicates option and drops repeated keys
+     * only at output: with groups in the keys, the tags a group of higher
+     * priority hides are printed too, which exiflite does not know) */
+    if (groups && json)
+        declined_args("-G with -j is not supported");
+    if (ntags == 0) {
+        /* (exiftool then sorts the tags by group) */
+        if (groups)
+            declined_args("-G without tags is not supported");
         return run_all(files, nfiles, json, shortfmt, numeric, quiet);
+    }
 
     if (json)
         out_chr(&g_cmd.so, '[');
@@ -618,14 +700,14 @@ static int run_command(int argc, const char* const* argv)
             json_value(&g_cmd.so, file, file, strlen(file), 1);
             for (t = 0; t < r->ntags; ++t)
                 if (r->tags[t].count)
-                    json_tag(&g_cmd.so, file, &r->tags[t], numeric);
+                    json_tag(&g_cmd.so, file, &r->tags[t], numeric, groups);
             out_str(&g_cmd.so, "\n}");
         } else {
             if (nfiles > 1 && quiet == 0)
                 file_header(&g_cmd.so, file);
             for (t = 0; t < r->ntags; ++t)
                 if (r->tags[t].count)
-                    text_tag(&g_cmd.so, &r->tags[t], shortfmt, numeric);
+                    text_tag(&g_cmd.so, &r->tags[t], shortfmt, numeric, groups);
         }
     }
     if (json)

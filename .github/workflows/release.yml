@@ -3,8 +3,8 @@ name: Release
 # The release of a version tag:
 #
 #   version          the tag matches the version in src/exiflite.h
-#   build            the download zips, one per OS, and the amalgamation
-#                    zip (build.yml, the same jobs ci.yml runs on master)
+#   build            the download zips, one per OS (build.yml, the same
+#                    jobs ci.yml runs on master)
 #   benchmark        performance comparison on the Linux package of this
 #                    run (benchmark.yml)
 #   publish-release  the release: the zips, the benchmark chart and its
@@ -14,8 +14,8 @@ name: Release
 #                    only a Pages deployment made from master, see there)
 #
 # Only build and publish: the tagged commit has already been checked by its
-# master run (ci.yml: build-test, examples, sanitizers, amalgamation,
-# strict-c99, golden), and a release should not wait for the test matrix
+# master run (ci.yml: build-test, examples, sanitizers, man, strict-c99,
+# golden), and a release should not wait for the test matrix
 # again. Tag a commit whose master run is green.
 #
 # Tags: vMAJOR.MINOR.PATCH (CONTRIBUTING.md, "Versions"). v0.0.0 is the
@@ -96,8 +96,6 @@ jobs:
         run: |
           {
             echo "exiflite for Linux (x86-64, the tool statically linked), macOS (11 or newer, universal: arm64 and x86-64) and Windows (x64, MSVC; plus \`lib/libexiflite.a\`, a static library for MinGW-w64). Each \`exiflite-<platform>-*\` archive holds a folder with the command-line tool (\`bin/\`), the C library as a static and a shared library (\`lib/\`, with CMake and pkg-config files for the static one), the header \`include/exiflite.h\`, the license and the README; \`exiflite -ver -v\` prints the build's identity."
-            echo
-            echo "\`exiflite-amalgamation-*\` holds the library as two files, \`exiflite.c\` and \`exiflite.h\`, to compile into a project directly."
             echo
             echo "Performance comparison with Perl ExifTool, lexiftool and Exiv2 for this build: \`benchmark.svg\` and \`results.json\` below (the chart of the latest snapshot: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/)."
           } > notes.md

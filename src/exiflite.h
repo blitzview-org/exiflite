@@ -323,7 +323,7 @@ EXIFLITE_API const char* exiflite_version(void);
 EXIFLITE_API int exiflite_version_number(void);
 
 /* The ExifTool version whose answers this build has been verified
- * against ("13.64"); static. */
+ * against ("13.68"); static. */
 EXIFLITE_API const char* exiflite_exiftool_version(void);
 
 /* ---------------------------------------------------------------------------

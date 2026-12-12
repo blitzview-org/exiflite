@@ -20,6 +20,8 @@
 #                            tags and options, one session
 #                 exiv2      libexiv2: ImageFactory::open, readMetadata, the
 #                            corresponding keys and the image size
+#                 libexif    libexif: ExifLoader and exif_data_load_data
+#                            (EXIF only), the corresponding entries
 #                 exiflite   its C API: one handle, exiflite_read_file
 #               Every library reads the same files, warm in the page cache;
 #               per case one warm-up round, then rounds over the files for
@@ -27,8 +29,9 @@
 #               the rounds per file. Before timing, every library reads
 #               every file once (-check): exiflite's values must equal the
 #               Perl ExifTool's or the script stops; a lexiftool value that
-#               differs is noted in the report; Exiv2, with its own keys and
-#               value formats, must give the same DateTimeOriginal.
+#               differs is noted in the report; Exiv2 and libexif, with their
+#               own keys and value formats, must give the same
+#               DateTimeOriginal.
 #
 # Syntax:       tools/bench_api.sh OUTDIR PERL_LIB EXIFLITE_PREFIX [LEXIFTOOL_PREFIX]
 #                 OUTDIR            the directory of a tools/bench_cli.sh run
@@ -41,7 +44,8 @@
 #                                   empty: without lexiftool
 #               Environment: BENCH_IMAGES (default vendor/exiftool/t/images,
 #               as for bench_cli.sh), BENCH_EXIV2_API (1: with libexiv2,
-#               found through pkg-config), BENCH_API_SECONDS (default 3),
+#               found through pkg-config), BENCH_LIBEXIF_API (1: with
+#               libexif, found through pkg-config), BENCH_API_SECONDS (default 3),
 #               BENCH_LUA (the Lua for the report), CC, CXX. Run from the
 #               repository root (the Makefile's `bench` target does).
 #-------------------------------------------------------------------------------
@@ -72,8 +76,8 @@ for f in $(meta dir_list); do echo "$IMAGES/$f"; done > "$WORK/dir.txt"
 [ -s "$WORK/mix.txt" ] && [ -s "$WORK/dir.txt" ] || { echo "bench_api.sh: no mix or directory list in $OUT/meta.tsv" >&2; exit 1; }
 
 # the programs; the libraries as their packages ship them: exiflite static,
-# lexiftool the shared library (rpath to the package), libexiv2 as the
-# system has it
+# lexiftool the shared library (rpath to the package), libexiv2 and libexif
+# as the system has them
 echo "== building the benchmark programs"
 NAMES=(exiftool) RUN=("perl -I$PERL_LIB $SRC/bench_perl.pl")
 if [ -n "$LEX" ]; then
@@ -86,8 +90,14 @@ if [ "${BENCH_EXIV2_API:-}" = 1 ]; then
     "$CXX" -O2 -std=c++17 -I"$SRC" "$SRC/bench_exiv2.cpp" $(pkg-config --cflags --libs exiv2) -o "$WORK/bench_exiv2"
     NAMES+=(exiv2) RUN+=("$WORK/bench_exiv2")
 fi
+if [ "${BENCH_LIBEXIF_API:-}" = 1 ]; then
+    # shellcheck disable=SC2046
+    "$CC" -O2 -std=c99 -I"$SRC" -DBENCH_LIBEXIF_VERSION="\"$(pkg-config --modversion libexif)\"" \
+        "$SRC/bench_libexif.c" $(pkg-config --cflags --libs libexif) -o "$WORK/bench_libexif"
+    NAMES+=(libexif) RUN+=("$WORK/bench_libexif")
+fi
 "$CC" -O2 -std=c99 -I"$SRC" -I"$EXL/include" -DEXIFLITE_STATIC "$SRC/bench_exiflite.c" "$EXL/lib/libexiflite.a" \
-    -o "$WORK/bench_exiflite"
+    -lz -o "$WORK/bench_exiflite"
 NAMES+=(exiflite) RUN+=("$WORK/bench_exiflite")
 
 # the check: every library reads every file once
@@ -109,6 +119,13 @@ if [ -f "$WORK/exiv2.chk" ]; then
     got=$(sed -n 's/^\([^\t]*\)\tExif\.Photo\.DateTimeOriginal\t/\1\t/p' "$WORK/exiv2.chk")
     [ "$want" = "$got" ] ||
         { echo "bench_api.sh: Exiv2's DateTimeOriginal differs from the Perl ExifTool's" >&2; exit 1; }
+fi
+if [ -f "$WORK/libexif.chk" ]; then
+    want=$(sed -n 's/^\([^\t]*\)\tDateTimeOriginal\t/\1\t/p' "$WORK/exiftool.chk")
+    got=$(sed -n 's/^\([^\t]*\)\tDateTimeOriginal\t/\1\t/p' "$WORK/libexif.chk")
+    [ "$want" = "$got" ] ||
+        { diff <(echo "$want") <(echo "$got") | head -10 >&2
+          echo "bench_api.sh: libexif's DateTimeOriginal differs from the Perl ExifTool's" >&2; exit 1; }
 fi
 
 # the timing: per case all libraries directly after each other

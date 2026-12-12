@@ -1,12 +1,13 @@
 /* exiflite -- the TIFF structure of an EXIF block: IFD0, the Exif sub-IFD,
- * IFD1 and the GPS IFD.
+ * IFD1 and the GPS IFD; InteropIFDs and IFDs after IFD1 are only looked
+ * through for tags that bear on the dates.
  *
  * Works on a block held as a whole (an APP1 "Exif" segment is at most
  * 64 KB). Where ExifTool's handling of an odd structure is known and
  * simple, it is followed (an entry with an invalid format is skipped, a
  * DateTimeOriginal in IFD0 counts). Everything else unusual fails the file
  * -- a value outside the block, a second ExifOffset, a DateTimeOriginal in
- * IFD1, a maker note with a date of its own, a metadata container in IFD0
+ * IFD1, a maker note with a date of its own, a metadata container in an IFD
  * -- since the full reader may read something there that this walk does
  * not.
  */
@@ -40,6 +41,13 @@ typedef struct tiff_walk {
     uint32_t       dto_len[2];
     int            dto_ifd0_last; /* IFD0's comes after its ExifOffset entry */
     int            dto_elsewhere;
+    const uint8_t* create[2];  /* CreateDate in IFD0 and ExifIFD */
+    uint32_t       create_len[2];
+    uint64_t       create_key[2];
+    int            create_ifd0_last;
+    uint32_t       interop[8]; /* InteropIFD offsets met */
+    int            ninterop;
+    uint32_t       ifd1_next;  /* the link after IFD1 (IFD2 ...) */
     /* the GPS IFD (pointer 0x8825 in IFD0) and its tags 1..6 */
     uint32_t       gps_ifd, gps_at;
     int            gps_ptrs;   /* GPS pointers seen in any IFD */
@@ -52,6 +60,7 @@ typedef struct tiff_walk {
     } gps[7];
     const char*    makernote;  /* the maker note has a DateTimeOriginal */
     int            mn_orient;  /* the maker note may have an Orientation */
+    int            hdrp3;      /* Google HDR+ maker note version 3: CreateDate */
 } tiff_walk;
 
 static int tiff_in(const tiff_walk* w, uint64_t off, uint64_t n)
@@ -70,6 +79,9 @@ static const char* tiff_makernote_with_date(const uint8_t* v, size_t n)
         return "Reconyx maker note";
     if (n >= 7 && memcmp(v, "RECONYX", 7) == 0)
         return "Reconyx maker note";
+    if (n >= 8 && ((memcmp(v, "IIII", 4) == 0 && memcmp(v + 5, "waR", 3) == 0)
+                   || memcmp(v, "MMMMRaw", 7) == 0))
+        return "PhaseOne maker note";
     return NULL;
 }
 
@@ -154,6 +166,246 @@ static uint32_t tiff_format_size(uint16_t type)
     return type == 129 ? 1 : type <= 13 ? size[type] : 0;
 }
 
+/* ---------------------------------------------------------------------------
+ * Tags of other names. Exif tags ExifTool reads as further directories that
+ * this walk does not read, or that give tags the names of their contents,
+ * may hold any date (DateTimeOriginal, CreateDate ...).
+ */
+
+/* Xiaomi's JSON (0x9999): ExifTool names a tag after its key path (each
+ * nested key appended with its first letter upper-cased, then only
+ * [-_A-Za-z0-9] kept). Whether a key path spells one of the date names (or
+ * DateCreated, for the Composite DateTimeOriginal); -1 when the JSON is not
+ * read here. */
+static const char* const tiff_date_names[] = {
+    "DateTimeOriginal", "OffsetTimeOriginal", "CreateDate", "MediaCreateDate", "CreationDate",
+    "DateCreated",
+};
+
+typedef struct tiff_json {
+    const uint8_t* p;
+    const uint8_t* e;
+    char           name[48];   /* the tag name so far, filtered; overlong = no match */
+    size_t         len;
+    int            over;
+    int            found;
+} tiff_json;
+
+static void tiff_json_ws(tiff_json* j)
+{
+    while (j->p < j->e && (*j->p == ' ' || *j->p == '\t' || *j->p == '\n' || *j->p == '\r'))
+        ++j->p;
+}
+
+/* A string: p at the opening quote. Keys must be plain (no escape). */
+static int tiff_json_string(tiff_json* j, const uint8_t** s, size_t* n, int key)
+{
+    const uint8_t* b = ++j->p;
+    while (j->p < j->e && *j->p != '"') {
+        if (*j->p < 0x20)
+            return 0;
+        if (*j->p == '\\') {
+            if (key || j->p + 1 >= j->e)
+                return 0;
+            ++j->p;
+        }
+        ++j->p;
+    }
+    if (j->p >= j->e)
+        return 0;
+    *s = b;
+    *n = (size_t)(j->p - b);
+    ++j->p;
+    return 1;
+}
+
+static int tiff_json_letter(int c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+/* The tag name of key path name + key, compared with the date names. */
+static void tiff_json_check(tiff_json* j)
+{
+    size_t k, i;
+    if (j->over || j->len < 2 || !tiff_json_letter((unsigned char)j->name[0]))
+        return;
+    for (k = 0; k < sizeof tiff_date_names / sizeof tiff_date_names[0]; ++k) {
+        const char* t = tiff_date_names[k];
+        if (strlen(t) != j->len)
+            continue;
+        for (i = 0; i < j->len; ++i) {
+            int a = (unsigned char)j->name[i], b = (unsigned char)t[i];
+            if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+            if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+            if (a != b)
+                break;
+        }
+        if (i == j->len)
+            j->found = 1;
+    }
+}
+
+static int tiff_json_value(tiff_json* j, int depth);
+
+/* Appends key s[0..n-1] to the name (ExifTool's ProcessTag: '_' between a
+ * trailing and a leading digit, the key's first letter upper-cased --
+ * irrelevant here, names compare ignoring case). */
+static void tiff_json_push(tiff_json* j, const uint8_t* s, size_t n)
+{
+    size_t i;
+    if (j->len > 0 && n > 0 && s[0] >= '0' && s[0] <= '9' && j->name[j->len - 1] >= '0'
+        && j->name[j->len - 1] <= '9') {
+        if (j->len == sizeof j->name)
+            j->over = 1;
+        else
+            j->name[j->len++] = '_';
+    }
+    for (i = 0; i < n; ++i) {
+        int c = s[i] == ':' ? '_' : s[i];
+        if (!(tiff_json_letter(c) || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            continue;
+        if (j->len == sizeof j->name)
+            j->over = 1;
+        else
+            j->name[j->len++] = (char)c;
+    }
+}
+
+static int tiff_json_object(tiff_json* j, int depth)
+{
+    size_t save_len = j->len;
+    int    save_over = j->over;
+    ++j->p;
+    tiff_json_ws(j);
+    if (j->p < j->e && *j->p == '}') {
+        ++j->p;
+        return 1;
+    }
+    for (;;) {
+        const uint8_t* k;
+        size_t         n;
+        tiff_json_ws(j);
+        if (j->p >= j->e || *j->p != '"' || !tiff_json_string(j, &k, &n, 1))
+            return 0;
+        tiff_json_ws(j);
+        if (j->p >= j->e || *j->p != ':')
+            return 0;
+        ++j->p;
+        tiff_json_push(j, k, n);
+        tiff_json_check(j);   /* (also a structure of that name, -struct) */
+        if (!tiff_json_value(j, depth + 1))
+            return 0;
+        j->len = save_len;
+        j->over = save_over;
+        tiff_json_ws(j);
+        if (j->p < j->e && *j->p == ',') {
+            ++j->p;
+            continue;
+        }
+        if (j->p < j->e && *j->p == '}') {
+            ++j->p;
+            return 1;
+        }
+        return 0;
+    }
+}
+
+/* A value under the current name: a scalar is a tag of that name, an
+ * object adds its keys, an array repeats the name. */
+static int tiff_json_value(tiff_json* j, int depth)
+{
+    const uint8_t* s;
+    size_t         n;
+    if (depth > 16)
+        return 0;
+    tiff_json_ws(j);
+    if (j->p >= j->e)
+        return 0;
+    if (*j->p == '{')
+        return tiff_json_object(j, depth);
+    if (*j->p == '[') {
+        ++j->p;
+        tiff_json_ws(j);
+        if (j->p < j->e && *j->p == ']') {
+            ++j->p;
+            return 1;
+        }
+        for (;;) {
+            if (!tiff_json_value(j, depth + 1))
+                return 0;
+            tiff_json_ws(j);
+            if (j->p < j->e && *j->p == ',') {
+                ++j->p;
+                continue;
+            }
+            if (j->p < j->e && *j->p == ']') {
+                ++j->p;
+                return 1;
+            }
+            return 0;
+        }
+    }
+    if (*j->p == '"') {
+        if (!tiff_json_string(j, &s, &n, 0))
+            return 0;
+    } else {
+        /* a number, true, false or null */
+        const uint8_t* b = j->p;
+        while (j->p < j->e && ((*j->p >= '0' && *j->p <= '9') || tiff_json_letter(*j->p)
+                               || *j->p == '-' || *j->p == '+' || *j->p == '.'))
+            ++j->p;
+        if (j->p == b)
+            return 0;
+    }
+    tiff_json_check(j);
+    return 1;
+}
+
+/* 1: some key path is named like a date tag; 0: none; -1: not read. */
+static int tiff_json_dates(const uint8_t* p, size_t n)
+{
+    tiff_json j;
+    memset(&j, 0, sizeof j);
+    j.p = p;
+    j.e = p + n;
+    /* ExifTool cuts nothing; a trailing NUL (a string value) is allowed */
+    while (j.e > j.p && j.e[-1] == 0)
+        --j.e;
+    tiff_json_ws(&j);
+    if (j.p >= j.e)
+        return 0;   /* nothing (a zero value of another camera): no tags */
+    if (*j.p != '{' || !tiff_json_object(&j, 0))
+        return -1;
+    tiff_json_ws(&j);
+    if (j.p != j.e)
+        return -1;
+    return j.found;
+}
+
+/* Exif tags ExifTool follows into a directory this walk does not read, or
+ * reads as a container that names its tags after their content. Returns
+ * the reason or NULL. */
+static const char* tiff_date_risk(uint16_t tag)
+{
+    switch (tag) {
+    case 0x014a: case 0x0190: case 0xc6f5: case 0xc51b:
+        return "a further EXIF directory";
+    case 0x8290: return "Kodak IFD";
+    case 0x8606: case 0x888a: return "Leaf data";
+    case 0xc519: return "Hasselblad XML";
+    case 0xcd41: return "JUMBF in EXIF";
+    case 0xcea1: return "SEAL in EXIF";
+    case 0x935c: return "Photoshop document data in EXIF";
+    case 0x8568: return "IPTC in EXIF";   /* (DateCreated: Composite DateTimeOriginal) */
+    case 0xc68f: case 0xc691: return "ICC profile in EXIF";
+    default:
+        if (tag >= 0xfde8 && tag <= 0xfe58)
+            return "Photoshop text tag in EXIF";   /* named after its text */
+        return NULL;
+    }
+}
+
 /* Walks one IFD. which: 0 = IFD0, 1 = Exif sub-IFD, 2 = IFD1 (3, the GPS
  * IFD, has tiff_gps_ifd). *next gets
  * the link to the next IFD (IFD0 only). Returns EXL_OK, EXL_STOP (the file
@@ -226,6 +478,86 @@ static int tiff_ifd(tiff_walk* w, uint32_t off, int which, uint32_t* next)
         if ((tag == 0x8825 || tag == 0xA005 || tag == 0x014A) && cnt >= 1
             && w->ndirs < (int)(sizeof w->dirs / sizeof w->dirs[0]))
             w->dirs[w->ndirs++] = v32;
+
+        /* the date tags: what else may hold them */
+        {
+            const char* risk = tiff_date_risk(tag);
+            if (risk)
+                exl_doubt_dates(c, risk);
+        }
+        if (tag == 0xA005) {
+            if (w->ninterop < (int)(sizeof w->interop / sizeof w->interop[0]))
+                w->interop[w->ninterop++] = v32;
+            else
+                exl_doubt_dates(c, "too many InteropIFDs");
+        }
+        if (which != 0 && tag == 0x8769)
+            exl_doubt_dates(c, "an ExifOffset outside IFD0");
+        /* Metadata containers inside the TIFF, in whatever IFD: the full
+         * reader takes Keywords, Subject and dates from these too, this
+         * walk does not. */
+        if (tag == 0x83BB)
+            return exl_fail(c, "IPTC-NAA in EXIF"), EXL_STOP;
+        if (tag == 0x8649)
+            return exl_fail(c, "Photoshop IRB in EXIF"), EXL_STOP;
+        if (tag == 0x02BC)
+            return exl_fail(c, "XMP in EXIF"), EXL_STOP;
+        if (tag == 0x927C) {
+            /* Google's HDR+ maker note (hdrp.c): version 3 has a CreateDate
+             * of priority 0 (EXIF's wins), version 2 names tags after its
+             * text */
+            if (tiff_in(w, voff, 5) && memcmp(w->d + voff, "HDRP", 4) == 0
+                && (w->d[voff + 4] == 2 || w->d[voff + 4] == 3)) {
+                int           ver, t, rc = EXL_STOP;
+                unsigned long names = 0;
+                if (tiff_in(w, voff, cnt))
+                    rc = hdrp_scan_raw(w->d + voff, (size_t)cnt, &ver, &names);
+                if (rc == EXL_NOMEM)
+                    return rc;
+                if (rc == EXL_OK && ver == 3)
+                    w->hdrp3 = 1;
+                for (t = 0; t < EXL_T_COUNT; ++t)
+                    if (rc != EXL_OK || (names & (1ul << t)))
+                        exl_doubt(c, t, rc != EXL_OK ? "Google HDR+ maker note not looked into"
+                                                     : "tag name in the Google HDR+ maker note");
+            } else if (!tiff_in(w, voff, 5) && cnt >= 5)
+                exl_doubt(c, EXL_T_CREATEDATE, "MakerNote outside the EXIF block");
+            /* a maker note outside the Exif sub-IFD: ExifTool reads it too */
+            if (which != 1 && !w->makernote && tiff_in(w, voff, cnt < 16 ? cnt : 16))
+                w->makernote = tiff_makernote_with_date(w->d + voff, cnt < 16 ? cnt : 16);
+        }
+        if (tag == 0x8773) {
+            const char* why = tiff_in(w, voff, size) ? jpeg_icc_names(w->d + voff, (size_t)size)
+                                                     : "ICC profile outside the EXIF block";
+            if (why)
+                exl_doubt_dates(c, why);
+        }
+        if (tag == 0x9999) {
+            if (!tiff_in(w, voff, size))
+                exl_doubt_dates(c, "Xiaomi JSON not read");
+            else if (tiff_json_dates(w->d + voff, (size_t)size) != 0)
+                exl_doubt_dates(c, "Xiaomi JSON with a date name");
+        }
+        if (tag == 0x9004) {
+            if (which == 2) {
+                exl_doubt(c, EXL_T_CREATEDATE, "CreateDate in IFD1");
+            } else if (type != 2) {
+                exl_doubt(c, EXL_T_CREATEDATE, "CreateDate not ASCII");
+            } else if (!tiff_in(w, voff, cnt)
+                       || (size > 4 && (voff < 8 || (voff < off + 2 + 12u * n && voff + size > off)))) {
+                exl_doubt(c, EXL_T_CREATEDATE, "CreateDate at an odd offset");
+            } else if (w->create[which]) {
+                exl_doubt(c, EXL_T_CREATEDATE, "duplicate CreateDate");
+            } else {
+                w->create[which] = w->d + voff;
+                w->create_len[which] = cnt;
+                w->create_key[which] = tiff_key(w, which, i);
+                if (which == 0)
+                    w->create_ifd0_last = seen_exif_offset;
+            }
+        }
+        if (tag == 0x9011 && which != 1)
+            exl_doubt(c, EXL_T_OFFSETTIMEORIGINAL, "OffsetTimeOriginal outside the Exif sub-IFD");
         if (tag == 0x0112) {
             if (which == 1)
                 exl_doubt(c, EXL_T_ORIENTATION, "Orientation in the Exif sub-IFD");
@@ -259,14 +591,6 @@ static int tiff_ifd(tiff_walk* w, uint32_t off, int which, uint32_t* next)
         }
 
         if (which == 0) {
-            /* Metadata containers inside the TIFF: the full reader takes
-             * Keywords and Subject from these too, this walk does not. */
-            if (tag == 0x83BB)
-                return exl_fail(c, "IPTC-NAA in IFD0"), EXL_STOP;
-            if (tag == 0x8649)
-                return exl_fail(c, "Photoshop IRB in IFD0"), EXL_STOP;
-            if (tag == 0x02BC)
-                return exl_fail(c, "XMP in IFD0"), EXL_STOP;
             if (tag == 0x8769) {
                 if (cnt != 1 || w->exif_ifd)
                     return exl_fail(c, "odd ExifOffset entry"), EXL_STOP;
@@ -285,7 +609,8 @@ static int tiff_ifd(tiff_walk* w, uint32_t off, int which, uint32_t* next)
                 size_t mn = cnt < 16 ? cnt : 16;
                 if (!tiff_in(w, voff, mn))
                     return exl_fail(c, "MakerNote outside the EXIF block"), EXL_STOP;
-                w->makernote = tiff_makernote_with_date(w->d + voff, mn);
+                if (!w->makernote)
+                    w->makernote = tiff_makernote_with_date(w->d + voff, mn);
                 if (tiff_in(w, voff, cnt))
                     w->mn_orient = tiff_makernote_orientation(w, voff, cnt);
                 else if (cnt >= 6 && memcmp(w->d + voff, "LEICA\0", 6) == 0)
@@ -296,6 +621,9 @@ static int tiff_ifd(tiff_walk* w, uint32_t off, int which, uint32_t* next)
                     return exl_fail(c, "date tag not ASCII"), EXL_STOP;
                 if (!tiff_in(w, voff, cnt))
                     return exl_fail(c, "date value outside the EXIF block"), EXL_STOP;
+                /* (ExifTool skips a value at a suspicious offset) */
+                if (size > 4 && (voff < 8 || (voff < off + 2 + 12u * n && voff + size > off)))
+                    exl_doubt(c, EXL_T_OFFSETTIMEORIGINAL, "OffsetTimeOriginal at an odd offset");
                 w->offset_time = w->d + voff;
                 w->offset_time_len = cnt;
                 w->offset_time_key = tiff_key(w, which, i);
@@ -571,13 +899,38 @@ static void tiff_gps_altitude(tiff_walk* w, tiff_gps_out* o)
         return;
     }
     if (r->has) {
-        unsigned ref;
-        double   a;
-        if (r->type != 1 || r->cnt != 1) {
-            w->gps_bad = "GPS altitude reference not one byte";
+        int64_t        ref;
+        double         a;
+        const uint8_t* p = w->d + r->voff;
+        /* ExifTool reads the reference in the format the file gives it
+         * (Samsung phones write an int16u); one integer is understood */
+        if (r->cnt != 1) {
+            w->gps_bad = "GPS altitude reference not one value";
             return;
         }
-        ref = w->d[r->voff];
+        switch (r->type) {
+        case 1:
+        case 6:
+            ref = p[0];
+            break;
+        case 3:
+        case 8:
+            ref = exl_rd16(p, w->be);
+            break;
+        case 4:
+        case 9:
+            ref = exl_rd32(p, w->be);
+            break;
+        default:
+            w->gps_bad = "GPS altitude reference not an integer";
+            return;
+        }
+        /* the signed formats: two's complement of 8, 16 or 32 bits */
+        if (r->type >= 6) {
+            int64_t m = (int64_t)1 << (8 * tiff_format_size(r->type) - 1);
+            if (ref >= m)
+                ref -= 2 * m;
+        }
         /* -n: the value, negative (-abs) for a reference other than 0 */
         if (ref && v != 0)
             num_fmt_g(o->num, -v, 15);
@@ -585,7 +938,7 @@ static void tiff_gps_altitude(tiff_walk* w, tiff_gps_out* o)
             memcpy(o->num, "0", 2);
         else
             memcpy(o->num, text, len + 1);
-        if (ref < 4) {
+        if (ref >= 0 && ref < 4) {
             /* int(value * 10) / 10 of the GPS value, the reference text */
             n = num_fmt_g(o->value, tiff_int(v * 10) / 10, 15);
             n = tiff_cat(o->value, n, " m ");
@@ -665,7 +1018,14 @@ static int tiff_emit_item(tiff_walk* w, int t)
         return exl_emit(c, t, "EXIF", k ? "ExifIFD" : "IFD0", s, n, NULL, 0);
     case EXL_T_OFFSETTIMEORIGINAL:
         tiff_ascii(w->offset_time, w->offset_time_len, &s, &n);
+        w->out->has_oto = 1;
         return exl_emit(c, t, "EXIF", "ExifIFD", s, n, NULL, 0);
+    case EXL_T_CREATEDATE:
+        /* as DateTimeOriginal: of IFD0's and the sub-IFD's, the later */
+        k = w->create[0] && (!w->create[1] || w->create_ifd0_last) ? 0 : 1;
+        tiff_ascii(w->create[k], w->create_len[k], &s, &n);
+        w->out->has_create = 1;
+        return exl_emit(c, t, "EXIF", k ? "ExifIFD" : "IFD0", s, n, NULL, 0);
     case EXL_T_ORIENTATION:
         /* priority 0: the first one found wins (IFD0); without one in
          * IFD0, the IFD1 value is the answer */
@@ -686,12 +1046,19 @@ static int tiff_emit_item(tiff_walk* w, int t)
  * order it lists the tags in when none is requested. */
 static int tiff_emit(tiff_walk* w)
 {
-    tiff_item    items[9], tmp;
+    tiff_item    items[10], tmp;
     tiff_gps_out gps[4];
     int          n = 0, i, j, rc;
     exl_ctx*     c = w->c;
 
-    tiff_gps(w, gps);
+    /* the GPS tags only when one of them is asked for: their exact number
+     * formatting is the costliest part of the walk, and trouble in the
+     * GPS IFD concerns them alone */
+    if (exl_wanted(c, EXL_T_GPSLATITUDE) || exl_wanted(c, EXL_T_GPSLONGITUDE)
+        || exl_wanted(c, EXL_T_GPSALTITUDE) || exl_wanted(c, EXL_T_GPSPOSITION))
+        tiff_gps(w, gps);
+    else
+        memset(gps, 0, sizeof gps);
     for (i = 0; i < 4; ++i)
         if (gps[i].has) {
             items[n].t = gps[i].t;
@@ -708,6 +1075,12 @@ static int tiff_emit(tiff_walk* w)
         items[n].gps = NULL;
         items[n].t = EXL_T_OFFSETTIMEORIGINAL;
         items[n++].key = w->offset_time_key;
+    }
+    if (w->create[0] || w->create[1]) {
+        items[n].gps = NULL;
+        items[n].t = EXL_T_CREATEDATE;
+        items[n++].key = w->create[0] && (!w->create[1] || w->create_ifd0_last) ? w->create_key[0]
+                                                                                : w->create_key[1];
     }
     if (w->has_orient[0] || w->has_orient[1]) {
         items[n].gps = NULL;
@@ -753,6 +1126,78 @@ static int tiff_emit(tiff_walk* w)
     return EXL_OK;
 }
 
+/* A directory ExifTool reads with the table of IFD0 that this walk does
+ * not read otherwise (an InteropIFD, IFD2 and beyond): a date tag there, or
+ * a pointer to a further directory, is found too. Returns the link to the
+ * next IFD, or 0. */
+static uint32_t tiff_scan_dir(tiff_walk* w, uint32_t off, const char* outside)
+{
+    uint16_t n, i;
+    uint32_t lo;
+    if (!tiff_in(w, off, 2) || !tiff_in(w, off, 2 + 12u * exl_rd16(w->d + off, w->be))) {
+        exl_doubt_dates(w->c, outside);
+        return 0;
+    }
+    n = exl_rd16(w->d + off, w->be);
+    for (i = 0; i < n; ++i) {
+        uint16_t tag = exl_rd16(w->d + off + 2 + 12u * i, w->be);
+        if (tag == 0x9003)
+            exl_doubt(w->c, EXL_T_DATETIMEORIGINAL, "DateTimeOriginal in a further IFD");
+        else if (tag == 0x9004)
+            exl_doubt(w->c, EXL_T_CREATEDATE, "CreateDate in a further IFD");
+        else if (tag == 0x9011)
+            exl_doubt(w->c, EXL_T_OFFSETTIMEORIGINAL, "OffsetTimeOriginal in a further IFD");
+        else if (tag == 0x8825)
+            w->gps_bad = "a GPS directory not pointed at by IFD0";
+        else if (tag == 0x02BC || tag == 0x83BB || tag == 0x8649)
+            exl_fail(w->c, "XMP, IPTC or Photoshop data in a further IFD");
+        else if (tiff_date_risk(tag) || tag == 0x8769 || tag == 0xA005 || tag == 0x927C
+                 || tag == 0x9999)
+            exl_doubt_dates(w->c, "a further directory in a further IFD");
+    }
+    lo = off + 2 + 12u * n;
+    return tiff_in(w, lo, 4) ? exl_rd32(w->d + lo, w->be) : 0;
+}
+
+/* Whether ExifTool has read the directory at off already (it never reads
+ * one twice). */
+static int tiff_seen(const tiff_walk* w, uint32_t off, uint32_t ifd1, const uint32_t* more, int nmore)
+{
+    int k;
+    if (off == w->ifd0 || off == w->exif_ifd || (ifd1 && off == ifd1) || (w->gps_ifd && off == w->gps_ifd))
+        return 1;
+    for (k = 0; k < nmore; ++k)
+        if (off == more[k])
+            return 1;
+    return 0;
+}
+
+/* The InteropIFDs, and IFD2 and beyond (linked from IFD1; read with the
+ * normal priority, unlike IFD1). */
+static void tiff_further_dirs(tiff_walk* w, uint32_t ifd1)
+{
+    uint32_t seen[16];
+    int      nseen = 0, k;
+    uint32_t off;
+    for (k = 0; k < w->ninterop; ++k) {
+        off = w->interop[k];
+        if (tiff_seen(w, off, ifd1, seen, nseen))
+            continue;
+        seen[nseen++] = off;
+        tiff_scan_dir(w, off, "InteropIFD outside the EXIF block");
+    }
+    for (off = w->ifd1_next; off; ) {
+        if (tiff_seen(w, off, ifd1, seen, nseen))
+            break;
+        if (nseen == (int)(sizeof seen / sizeof seen[0])) {
+            exl_doubt_dates(w->c, "too many IFDs");
+            break;
+        }
+        seen[nseen++] = off;
+        off = tiff_scan_dir(w, off, "an IFD after IFD1 outside the EXIF block");
+    }
+}
+
 EXIFLITE_PRIVATE int tiff_parse_exif(exl_ctx* c, int64_t base, const uint8_t* d, size_t len,
                                      exl_exif* out)
 {
@@ -795,7 +1240,7 @@ EXIFLITE_PRIVATE int tiff_parse_exif(exl_ctx* c, int64_t base, const uint8_t* d,
         for (k = 0; k < w.ndirs; ++k)
             if (ifd1 == w.dirs[k])
                 return exl_fail(c, "IFD1 points at another directory");
-        rc = tiff_ifd(&w, ifd1, 2, NULL);
+        rc = tiff_ifd(&w, ifd1, 2, &w.ifd1_next);
     }
     if (rc == EXL_NOMEM)
         return rc;
@@ -811,7 +1256,12 @@ EXIFLITE_PRIVATE int tiff_parse_exif(exl_ctx* c, int64_t base, const uint8_t* d,
             exl_doubt(c, EXL_T_ORIENTATION, "Orientation in IFD0 and IFD1");
         if (w.mn_orient)
             exl_doubt(c, EXL_T_ORIENTATION, "Orientation in a Leica CameraIFD");
+        tiff_further_dirs(&w, ifd1);
     }
     /* also on a failed file: what was found so far is delivered */
-    return tiff_emit(&w);
+    rc = tiff_emit(&w);
+    /* the HDR+ CreateDate (priority 0) when EXIF has none */
+    if (w.hdrp3 && !out->has_create)
+        exl_doubt(c, EXL_T_CREATEDATE, "CreateDate in the Google HDR+ maker note");
+    return rc;
 }

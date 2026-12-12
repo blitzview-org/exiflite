@@ -23,7 +23,7 @@
 --               development build of a master that has not moved since the
 --               release would only repeat it under another version string.
 --               Files are named exiflite-<platform>-<version>.zip, platform
---               linux, macos, windows or amalgamation; any other file, or a
+--               linux, macos or windows; any other file, or a
 --               platform missing from a section, is an error.
 --
 -- Syntax:       lua tools/download_pages.lua OUTDIR
@@ -51,8 +51,6 @@ local PLATFORMS = {
       req = '11 or newer, universal (x86-64 and Apple Silicon)' },
     { id = 'windows', name = 'Windows',
       req = 'x64; libraries for MSVC, and a static library for MinGW-w64' },
-    { id = 'amalgamation', name = 'Amalgamation',
-      req = 'the library as exiflite.c and exiflite.h, for any C99 compiler' },
 }
 local PLATFORM = {}
 for _, p in ipairs(PLATFORMS) do PLATFORM[p.id] = p end
@@ -138,8 +136,7 @@ local INTRO = 'Each platform zip holds a folder <code>exiflite-&lt;platform&gt;-
     .. 'the command-line tool (<code>bin/</code>), the C library as a static and a shared library '
     .. '(<code>lib/</code>, with CMake and pkg-config files for the static one), the header '
     .. '<code>include/exiflite.h</code>, the license, the README and a <code>README-&lt;platform&gt;.txt</code> '
-    .. 'that says what is where; <code>exiflite -ver -v</code> prints the build\'s identity. '
-    .. 'The amalgamation zip holds the library as two files to compile into a project directly.'
+    .. 'that says what is where; <code>exiflite -ver -v</code> prints the build\'s identity.'
 
 local NOTES = {
     'The files are not signed or notarized: macOS may need '

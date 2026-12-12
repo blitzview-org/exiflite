@@ -6,7 +6,7 @@ name: Build
 #                  cross-built on Linux and tested under Wine
 #                  (tools/package.sh mingw)
 #   package        the download zips (tools/package.sh), one per OS, built
-#                  and checked on that OS, and the amalgamation zip
+#                  and checked on that OS
 #
 # The zips go up as run artifacts exiflite-<platform>-<sha>; the callers
 # publish them:
@@ -43,7 +43,7 @@ jobs:
       - name: install mingw-w64 and Wine
         run: |
           sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 wine
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libz-mingw-w64-dev wine
 
       - name: build, test, and hand over the archive
         run: sh tools/package.sh mingw mingw
@@ -52,7 +52,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mingw-lib-${{ github.sha }}
-          path: mingw/libexiflite.a
+          path: |
+            mingw/libexiflite.a
+            mingw/libz.a
           if-no-files-found: error
 
   # The download zips (tools/package.sh): per OS the tool, the static and
@@ -60,8 +62,7 @@ jobs:
   # built on its own OS and checked there before packing (a program built
   # against the staged folder, static and shared, run; the tool's -ver -v;
   # on Linux file/ldd of the tool, on macOS lipo of every file); the
-  # Windows zip also gets the MinGW-w64 library of the mingw job; on Linux
-  # also the amalgamation zip.
+  # Windows zip also gets the MinGW-w64 library of the mingw job.
   package:
     name: package (${{ matrix.platform }})
     needs: mingw
@@ -92,17 +93,20 @@ jobs:
           name: mingw-lib-${{ github.sha }}
           path: mingw
 
+      - name: "zlib (Linux: the static libz.a for the tool)"
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
+          sudo apt-get install -y --no-install-recommends zlib1g-dev
+
+      - name: "zlib (Windows, vcpkg: static, for the /MD and the /MT builds)"
+        if: matrix.platform == 'windows'
+        run: vcpkg install zlib:x64-windows-static-md zlib:x64-windows-static
+
       - name: build, check and pack
         env:
           MINGW_LIB: ${{ matrix.platform == 'windows' && 'mingw/libexiflite.a' || '' }}
         run: sh tools/package.sh ${{ matrix.platform }} dist
-
-      - name: the amalgamation zip (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
-          sudo apt-get install -y --no-install-recommends lua5.4
-          LUA=lua5.4 sh tools/package.sh amalgamation dist
 
       - name: upload the zips
         uses: actions/upload-artifact@v7

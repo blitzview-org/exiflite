@@ -1,11 +1,9 @@
 /* exiflite -- internals shared by the source files. Not installed.
  *
- * Amalgamation: every source file includes only this header (plus C
- * library headers); the amalgamation script strips that include and
- * defines EXIFLITE_PRIVATE as `static`, so the shared internals declared
- * here become static functions of the single translation unit. Static
- * names of a source file carry that file's prefix (core_, jpeg_, tiff_,
- * xmp_, iptc_, num_), so nothing collides when the files are joined.
+ * Every source file includes this header (plus C library headers). The
+ * internals shared between files are EXIFLITE_PRIVATE (hidden from the
+ * shared library's symbol table); the static names of a source file carry
+ * that file's prefix (core_, jpeg_, tiff_, xmp_, iptc_, num_, hdrp_).
  */
 #ifndef EXIFLITE_INTERNAL_H
 #define EXIFLITE_INTERNAL_H
@@ -20,8 +18,7 @@
 #  error "exiflite needs 8-bit bytes"
 #endif
 
-/* Functions shared between source files: hidden in the shared library,
- * static in the amalgamation. */
+/* Functions shared between source files: hidden in the shared library. */
 #ifndef EXIFLITE_PRIVATE
 #  if defined(__GNUC__) && !defined(_WIN32) && !defined(__CYGWIN__)
 #    define EXIFLITE_PRIVATE __attribute__((visibility("hidden")))
@@ -133,7 +130,7 @@ EXIFLITE_PRIVATE void exl_drop(exl_ctx* c, int t);
 /* Tag t (present or absent) is not certainly ExifTool's answer. */
 EXIFLITE_PRIVATE void exl_doubt(exl_ctx* c, int t, const char* why);
 
-/* Tag t is not looked for in this file format (e.g. CreateDate in a JPEG):
+/* Tag t is not looked for in this file format (e.g. Rotation in a JPEG):
  * a request for it is not certain; a request of every tag leaves it out
  * instead of calling the whole result incomplete. */
 EXIFLITE_PRIVATE void exl_scope(exl_ctx* c, int t, const char* why);
@@ -183,8 +180,19 @@ EXIFLITE_PRIVATE int qt_parse(exl_ctx* c, int64_t file_size);
 /* What the EXIF walk tells the container parser. */
 typedef struct exl_exif {
     char make[32];      /* IFD0 Make */
-    int  has_dto;       /* a DateTimeOriginal in the Exif sub-IFD */
+    int  has_dto;       /* a DateTimeOriginal emitted (IFD0 or the Exif sub-IFD) */
+    int  has_oto;       /* an OffsetTimeOriginal emitted */
+    int  has_create;    /* a CreateDate emitted */
 } exl_exif;
+
+/* The date tags: those a JPEG may name in places exiflite does not read
+ * (exl_doubt_dates doubts them all). */
+#define EXL_DATE_TAGS                                                                   \
+    ((1ul << EXL_T_DATETIMEORIGINAL) | (1ul << EXL_T_OFFSETTIMEORIGINAL)                \
+     | (1ul << EXL_T_CREATEDATE) | (1ul << EXL_T_MEDIACREATEDATE) | (1ul << EXL_T_CREATIONDATE))
+
+/* Doubts every date tag (EXL_DATE_TAGS). */
+EXIFLITE_PRIVATE void exl_doubt_dates(exl_ctx* c, const char* why);
 
 /* The TIFF structure of an EXIF block held as a whole: d[0..len-1], at
  * file offset base (tiff.c). Returns EXL_OK (also when the file failed)
@@ -199,15 +207,52 @@ typedef struct exl_xmp_found {
     int orientation;    /* tiff:Orientation (-> Orientation)              */
     int gps;            /* an exif:GPS... property (-> the GPS tags)      */
     unsigned long names; /* bit t: a property whose ExifTool name may be
-                            that of tag t (QuickTime: XMP takes priority) */
+                            that of tag t (QuickTime: XMP takes priority);
+                            a DateCreated counts for DateTimeOriginal (the
+                            Composite tag built from it) */
+    int dates_odd;      /* any date name may come from the packet: a
+                           property ExifTool reads as a further directory,
+                           or a construct its parser reads differently   */
+    int create;         /* xmp:CreateDate as a plain property of a top-level
+                           rdf:Description (number of them)             */
+    int create_bad;     /* ... whose value is not reproduced             */
+    int create_other;   /* another property ExifTool may name CreateDate */
+    int subdirs;        /* properties read as a further directory (dates_odd
+                           is set for them), besides those in hdrp3      */
+    int hdrp3;          /* GCamera:HdrPlusMakernote attributes holding
+                           HDRP version 3: only CreateDate (priority 0)  */
+    unsigned long hdrp_names; /* the tags HDR+ maker notes of version 2
+                           name (MakerNotes, default priority: never exact) */
+    int hdrp_unread;    /* HDR+ maker notes not looked into: any tag     */
+    int ext;            /* properties ExifTool may name HasExtendedXMP    */
+    int ext_bad;        /* ... one that is not the plain xmpNote form     */
+    char ext_guid[33];  /* the GUID of the plain xmpNote:HasExtendedXMP   */
 } exl_xmp_found;
+
+/* xmp_subjects flag: also emit the plain xmp:CreateDate (XMP-xmp), in the
+ * order ExifTool finds it relative to Subject. */
+#define EXL_XMP_EMIT_CREATEDATE 1u
+/* xmp_subjects flag: emit nothing, only fill found (a JPEG's extended XMP). */
+#define EXL_XMP_SCAN_ONLY 2u
 
 /* The dc:subject items of an XMP packet, emitted as Subject. When the
  * packet is not understood, nothing is emitted and *why says why; found
  * (may be NULL) is filled for a packet that was understood (xmp.c).
  * Returns EXL_OK or EXL_NOMEM. */
 EXIFLITE_PRIVATE int xmp_subjects(exl_ctx* c, const char* xmp, size_t len, const char** why,
-                                  exl_xmp_found* found);
+                                  exl_xmp_found* found, unsigned flags);
+
+/* Google HDR+ maker notes in an XMP value (GCamera:HdrPlusMakernote,
+ * hdrp_makernote, PortraitRequest), base64 text v[0..n-1],
+ * as ExifTool's ProcessHDRP reads them (hdrp.c). *ver gets the HDRP
+ * version (2 or 3; 0: not HDRP data, which ExifTool reads nothing from);
+ * *names the bits (1ul << EXL_T_...) of the tags of exiflite that the text
+ * of version 2 may name. Returns EXL_OK, EXL_NOMEM, or EXL_STOP when the
+ * value is not looked into (the tags it may name are then unknown). */
+EXIFLITE_PRIVATE int hdrp_scan(const char* v, size_t n, int* ver, unsigned long* names);
+/* The same for maker note data d[0..n-1] that starts with "HDRP" (the
+ * EXIF MakerNote of Google phones). */
+EXIFLITE_PRIVATE int hdrp_scan_raw(const uint8_t* d, size_t n, int* ver, unsigned long* names);
 
 /* Whether p[0..n-1] starts like an XMP packet (xmp.c). */
 EXIFLITE_PRIVATE int xmp_detect(const uint8_t* p, size_t n);
@@ -215,8 +260,23 @@ EXIFLITE_PRIVATE int xmp_detect(const uint8_t* p, size_t n);
 /* An XMP packet or .xmp file p[0..n-1] as the whole input (xmp.c). */
 EXIFLITE_PRIVATE int xmp_parse_file(exl_ctx* c, const uint8_t* p, size_t n);
 
+/* The start of an ICC profile, p[0..n-1] (an APP2 chunk's payload or the
+ * EXIF tag): ExifTool names the tags of a 'meta' dictionary after its keys.
+ * Returns the reason when the tag table holds one or is not all in p, else
+ * NULL (jpeg.c). */
+EXIFLITE_PRIVATE const char* jpeg_icc_names(const uint8_t* p, size_t n);
+
+/* What else a Photoshop APP13 block holds that matters for the date tags. */
+typedef struct exl_iptc_found {
+    int date_created;   /* IPTC DateCreated (2:55): with a TimeCreated,
+                           ExifTool's Composite DateTimeOriginal         */
+    int icc;            /* an ICC profile resource (its 'meta' dictionary
+                           may name any tag)                             */
+} exl_iptc_found;
+
 /* IPTC Keywords from a "Photoshop 3.0" APP13 payload; *why as for
- * xmp_subjects (iptc.c). */
-EXIFLITE_PRIVATE int iptc_parse_app13(exl_ctx* c, const uint8_t* p, size_t n, const char** why);
+ * xmp_subjects; found is filled (iptc.c). */
+EXIFLITE_PRIVATE int iptc_parse_app13(exl_ctx* c, const uint8_t* p, size_t n, const char** why,
+                                      exl_iptc_found* found);
 
 #endif /* EXIFLITE_INTERNAL_H */

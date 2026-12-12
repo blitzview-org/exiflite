@@ -21,10 +21,11 @@ pull requests -- is in English.
 
 ## C99 and nothing else
 
-The library is C99 and the C standard library only, with one
-platform-specific exception: opening a UTF-8 file name on Windows is
-handled in `file.c`. No other platform-conditional code, no third-party
-dependency.
+The library is C99 and the C standard library, plus zlib for inflating
+Google's HDR+ maker notes (`hdrp.c`, as IO::Uncompress::Gunzip does for
+ExifTool), with one platform-specific exception: opening a UTF-8 file name
+on Windows is handled in `file.c`. No other platform-conditional code, no
+other third-party dependency.
 
 No global mutable state. A handle holds its own state; any number of
 handles run in parallel.
@@ -37,13 +38,12 @@ values, `isalpha` and the other `is*` classifiers, `tolower`/`toupper`,
 `mktime`, `localtime`. Output must not change with the host's locale or
 time zone.
 
-## Amalgamation-capable sources
+## Names
 
-The sources must stay capable of being amalgamated into one `exiflite.c` /
-`exiflite.h` pair (`make amalgamation`). Static names get a per-file
-prefix so they cannot collide after concatenation; internals shared
-between files use the `EXIFLITE_PRIVATE` macro rather than external
-linkage.
+Static names get a per-file prefix (`jpeg_`, `tiff_`, ...); internals
+shared between files are declared in `src/internal.h` with the
+`EXIFLITE_PRIVATE` macro, which hides them from the shared library's
+symbol table.
 
 ## Man pages
 

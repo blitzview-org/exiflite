@@ -42,7 +42,7 @@ static const char* const BENCH_TAGS[] = {
 #define BENCH_NTAGS ((int)(sizeof BENCH_TAGS / sizeof BENCH_TAGS[0]))
 
 typedef struct bench_ops {
-    const char* tool;       /* name in the report: exiflite, lexiftool, exiv2 */
+    const char* tool;       /* name in the report: exiflite, lexiftool, exiv2, libexif */
     const char* version;
     void*       ctx;
     /* reads one file; 0 on success */

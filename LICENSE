@@ -6,6 +6,8 @@ the rules derived from reading its source).
 
 Copyright (c) 2026 Oliver Schmidt (exiflite).
 
+exiflite links zlib, which has its own license: see LICENSE-THIRD-PARTY.
+
 This is free software; you can redistribute it and/or modify it under the
 same terms as Perl itself (either the Perl Artistic License, reproduced
 below, or the GNU General Public License as published by the Free Software

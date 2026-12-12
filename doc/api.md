@@ -24,9 +24,10 @@ const char* exiflite_exiftool_version(void);
 int         exiflite_version_number(void);
 ```
 
-Link with **-lexiflite**, or in CMake with **find_package(exiflite)** and the
-target **exiflite::exiflite**. A program linking the static library on
-Windows defines **EXIFLITE_STATIC**.
+Link with **-lexiflite** (the static library also needs zlib:
+**-lexiflite -lz**), or in CMake with **find_package(exiflite)** and the
+target **exiflite::exiflite**, which brings zlib along. A program linking
+the static library on Windows defines **EXIFLITE_STATIC**.
 
 ## DESCRIPTION
 
@@ -67,10 +68,16 @@ exiftool or lexiftool.
   number in **num**) or, without a reference, the GPS IFD's own tags
   (group GPS)
 - **EXIFLITE_CreateDate**, **EXIFLITE_MediaCreateDate**,
-  **EXIFLITE_CreationDate**, **EXIFLITE_AndroidTimeZone**,
-  **EXIFLITE_Rotation**: "CreateDate", "MediaCreateDate", "CreationDate",
-  "AndroidTimeZone", "Rotation" -- read from QuickTime-family files (MOV,
-  MP4, 3GP ...); never exact for a JPEG
+  **EXIFLITE_CreationDate**: "CreateDate", "MediaCreateDate",
+  "CreationDate" -- in QuickTime-family files (MOV, MP4, 3GP ...) the
+  movie and media header dates and the Keys creation date. In a JPEG,
+  CreateDate is the EXIF one (the Exif sub-IFD or IFD0) or, without it, the
+  xmp:CreateDate of the XMP packet, converted as exiftool converts XMP dates
+  (`2024-06-01T10:20:30+02:00` becomes `2024:06:01 10:20:30+02:00`);
+  MediaCreateDate and CreationDate have no JPEG source exiflite reads, so
+  for a JPEG they are exact only as absent (see "Dates in a JPEG")
+- **EXIFLITE_AndroidTimeZone**, **EXIFLITE_Rotation**: "AndroidTimeZone",
+  "Rotation" -- read from QuickTime-family files; never exact for a JPEG
 - **EXIFLITE_ThumbnailOffset**, **EXIFLITE_ThumbnailLength**,
   **EXIFLITE_ThumbnailImage**: "ThumbnailOffset", "ThumbnailLength",
   "ThumbnailImage" (its data only with the flag **EXIFLITE_BINARY**)
@@ -78,6 +85,28 @@ exiftool or lexiftool.
 New values are added before **EXIFLITE_TAGID_COUNT**. A value the library
 does not know, from a newer header, makes **exiflite_new** return NULL;
 **exiflite_tag_string** returns NULL for it.
+
+### Dates in a JPEG
+
+In a JPEG, DateTimeOriginal, OffsetTimeOriginal, CreateDate,
+MediaCreateDate and CreationDate are exact -- present with exiftool's
+value, or certainly absent -- unless the file holds something else
+exiftool may report under the tag's name (a file holding only the image
+and a JFIF header never does):
+
+- an XMP property exiftool may give that name, in any namespace and also
+  as a field of a structure (XMP-exif DateTimeOriginal, XMP-pdf and
+  XMP-prism CreationDate, a CreateDate other than a plain xmp:CreateDate),
+  where the EXIF tag is missing (an EXIF date wins over XMP's);
+- without an EXIF DateTimeOriginal, an IPTC or XMP DateCreated, from which
+  exiftool builds a Composite DateTimeOriginal;
+- a date tag in an EXIF directory exiflite does not take it from (IFD1,
+  an InteropIFD, an IFD after IFD1), or a maker note with a date of its own
+  (Google HDR+ has a CreateDate);
+- a block whose tags exiftool names after its content: a Xiaomi JSON
+  (0x9999) with a key path of that name, a Qualcomm APP7, Ocad APP0 or
+  JPEG-HDR APP11 segment, an ICC profile with a metadata dictionary, XMP
+  properties exiftool reads as a further directory.
 
 ### Reading a file
 

@@ -1,7 +1,6 @@
 #!/bin/sh
 # tools/package.sh PLATFORM [OUTDIR] - the download zip of one platform
-# (linux | macos | windows), or of the amalgamation (amalgamation), built
-# with CMake on that platform itself (the CI's package job runs it on the
+# (linux | macos | windows), built with CMake on that platform itself (the CI's package job runs it on the
 # runner of each OS; on Windows from Git Bash, with MSVC). One part of the
 # Windows zip is built on Linux first (mingw, below).
 #
@@ -34,12 +33,22 @@
 #   C++ redistributable needed); the DLL is built against the static C
 #   runtime as well.
 #
-#   exiflite-amalgamation-IDENTITY.zip: exiflite.c and exiflite.h of
-#   `make amalgamation` (needs Lua 5.4 or 5.5), and LICENSE.
+#   zlib (hdrp.c): the tool and the Windows DLL carry it (linked
+#   statically); the shared libraries of Linux and macOS use the system's.
+#   A program linking a static library links zlib too: find_package
+#   (lib/cmake/exiflite) and exiflite.pc say so. The Windows zip brings it
+#   along -- lib/zlib.lib (MSVC, /MD), lib/libz.a (MinGW-w64),
+#   include/zlib.h and zconf.h -- from vcpkg
+#   (ZLIB_MD and ZLIB_MT: the installed x64-windows-static-md and
+#   x64-windows-static trees, by default under VCPKG_INSTALLATION_ROOT)
+#   and from package.sh mingw (MINGW_ZLIB, next to MINGW_LIB).
 #
 #   mingw (on Linux): no zip, OUTDIR/libexiflite.a -- the MinGW-w64 static
-#   library of the Windows zip, cross-built with the distribution's
-#   mingw-w64 (x86_64-w64-mingw32-gcc; Debian/Ubuntu gcc-mingw-w64-x86-64)
+#   library of the Windows zip -- and OUTDIR/libz.a, the zlib it was built
+#   with, cross-built with the distribution's mingw-w64
+#   (x86_64-w64-mingw32-gcc and zlib; Debian/Ubuntu gcc-mingw-w64-x86-64
+#   and libz-mingw-w64-dev; MINGW_ZLIB_ROOT, default
+#   /usr/x86_64-w64-mingw32)
 #   and tested under Wine (WINE, default wine): test/test_api.c
 #   as the library's own test, and again built the way a user of the zip
 #   builds it (-DEXIFLITE_STATIC, -lexiflite). `package.sh windows` takes
@@ -51,11 +60,15 @@
 
 set -eu
 
-PLATFORM="${1:?usage: tools/package.sh linux|macos|windows|amalgamation|mingw [OUTDIR]}"
+PLATFORM="${1:?usage: tools/package.sh linux|macos|windows|mingw [OUTDIR]}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$PLATFORM" = windows ]; then
     MINGW_LIB="${MINGW_LIB:?package.sh windows: MINGW_LIB, the libexiflite.a of 'package.sh mingw'}"
     MINGW_LIB="$(cd "$(dirname "$MINGW_LIB")" && pwd)/$(basename "$MINGW_LIB")"
+    MINGW_ZLIB="${MINGW_ZLIB:-$(dirname "$MINGW_LIB")/libz.a}"
+    vcpkg_root="$(cygpath -m "${VCPKG_INSTALLATION_ROOT:-C:/vcpkg}" 2>/dev/null || echo "${VCPKG_INSTALLATION_ROOT:-C:/vcpkg}")"
+    ZLIB_MD="${ZLIB_MD:-$vcpkg_root/installed/x64-windows-static-md}"
+    ZLIB_MT="${ZLIB_MT:-$vcpkg_root/installed/x64-windows-static}"
 fi
 OUTDIR="${2:-$ROOT/build/package}"
 mkdir -p "$OUTDIR"
@@ -87,20 +100,13 @@ pack() {
     echo "== $OUTDIR/$folder.zip"
 }
 
-if [ "$PLATFORM" = amalgamation ]; then
-    make amalgamation ${LUA:+LUA="$LUA"}
-    cp dist/exiflite.c dist/exiflite.h LICENSE "$stage/"
-    pack
-    exit 0
-fi
-
 # Common CMake arguments; the lib directory fixed to lib/ (GNUInstallDirs
 # would pick lib64/ on some systems).
 set -- -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DEXIFLITE_BUILD_TESTS=OFF -DEXIFLITE_BUILD_EXAMPLES=OFF
 case "$PLATFORM" in
     linux)
         static_cli=ON
-        static_extra="-DCMAKE_EXE_LINKER_FLAGS=-static"
+        static_extra="-DCMAKE_EXE_LINKER_FLAGS=-static -DZLIB_USE_STATIC_LIBS=ON"
         shared_lib='libexiflite.so*' ;;
     macos)
         static_cli=ON
@@ -109,18 +115,20 @@ case "$PLATFORM" in
         shared_lib='libexiflite*.dylib' ;;
     windows)
         static_cli=OFF      # built against the static C runtime below
-        static_extra=""
+        static_extra="-DZLIB_ROOT=$ZLIB_MD"
         set -- "$@" -A x64
         shared_lib="" ;;
     mingw)
         triple=x86_64-w64-mingw32
         wine="${WINE:-wine}"
+        zroot="${MINGW_ZLIB_ROOT:-/usr/$triple}"
         # quiet, and no prompt for Wine's Mono or Gecko in a new prefix
         export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
         set -- -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
             -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
             -DCMAKE_C_COMPILER=$triple-gcc -DCMAKE_CROSSCOMPILING_EMULATOR="$wine" \
-            -DEXIFLITE_BUILD_CLI=OFF -DEXIFLITE_BUILD_EXAMPLES=OFF -DEXIFLITE_BUILD_TESTS=ON ;;
+            -DEXIFLITE_BUILD_CLI=OFF -DEXIFLITE_BUILD_EXAMPLES=OFF -DEXIFLITE_BUILD_TESTS=ON \
+            -DZLIB_INCLUDE_DIR="$zroot/include" -DZLIB_LIBRARY="$zroot/lib/libz.a" ;;
     *)
         echo "package.sh: unknown platform '$PLATFORM'" >&2
         exit 1 ;;
@@ -141,12 +149,13 @@ if [ "$PLATFORM" = mingw ]; then
     # as a user of the Windows zip builds against it (the flags of
     # exiflite.pc), with only the header and the archive
     $triple-gcc -O2 -DEXIFLITE_STATIC -I"$work/install/include" test/test_api.c \
-        -L"$work/install/lib" -lexiflite -o "$work/consumer.exe"
+        -L"$work/install/lib" -lexiflite "$zroot/lib/libz.a" -o "$work/consumer.exe"
     "$wine" "$work/consumer.exe"
     echo "== libexiflite.a (MinGW-w64), DLLs a program linking it imports:"
     $triple-objdump -p "$work/consumer.exe" | grep 'DLL Name'
     cp "$work/install/lib/libexiflite.a" "$OUTDIR/libexiflite.a"
-    echo "== $OUTDIR/libexiflite.a"
+    cp "$zroot/lib/libz.a" "$OUTDIR/libz.a"
+    echo "== $OUTDIR/libexiflite.a, $OUTDIR/libz.a"
     exit 0
 fi
 
@@ -169,7 +178,7 @@ mv "$work/exiflite.pc" "$stage/lib/pkgconfig/exiflite.pc"
 #    files stay the static library's)
 if [ "$PLATFORM" = windows ]; then
     build "$work/shared" "$@" -DBUILD_SHARED_LIBS=ON -DEXIFLITE_BUILD_CLI=OFF \
-        -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+        -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DZLIB_ROOT="$ZLIB_MT"
 else
     build "$work/shared" "$@" -DBUILD_SHARED_LIBS=ON -DEXIFLITE_BUILD_CLI=OFF
 fi
@@ -179,6 +188,14 @@ if [ "$PLATFORM" = windows ]; then
     cp "$work/shared-install/bin/exiflite.dll" "$stage/bin/"
     cp "$work/shared-install/lib/exiflite.lib" "$stage/lib/exiflite_dll.lib"
     cp "$MINGW_LIB" "$stage/lib/libexiflite.a"
+    # zlib for programs linking a static library
+    # the file the static build linked (its name varies: zlib.lib, zs.lib,
+    # libzs.lib ...), as zlib.lib, the name FindZLIB takes by default
+    zlib_lib=$(sed -n 's/^ZLIB_LIBRARY_RELEASE:[A-Z]*=//p' "$work/static/CMakeCache.txt")
+    [ -f "$zlib_lib" ] || { echo "package.sh: zlib of the static build not found: '$zlib_lib'" >&2; exit 1; }
+    cp "$zlib_lib" "$stage/lib/zlib.lib"
+    cp "$MINGW_ZLIB" "$stage/lib/libz.a"
+    cp "$ZLIB_MD/include/zlib.h" "$ZLIB_MD/include/zconf.h" "$stage/include/"
 else
     # shellcheck disable=SC2086
     cp -P "$work/shared-install/lib/"$shared_lib "$stage/lib/"
@@ -186,11 +203,12 @@ fi
 
 # 3. Windows: the tool against the static C runtime
 if [ "$PLATFORM" = windows ]; then
-    build "$work/cli" "$@" -DEXIFLITE_INSTALL=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+    build "$work/cli" "$@" -DEXIFLITE_INSTALL=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
+        -DZLIB_ROOT="$ZLIB_MT"
     cp "$work/cli/Release/exiflite.exe" "$stage/bin/"
 fi
 
-cp LICENSE README.md "$stage/"
+cp LICENSE LICENSE-THIRD-PARTY README.md "$stage/"
 case "$PLATFORM" in
     linux) cat > "$stage/README-linux.txt" <<'EOF'
 exiflite for Linux (x86-64)
@@ -199,6 +217,8 @@ bin/exiflite        the command-line tool, statically linked: it runs on
                     any x86-64 Linux, no library needed
 lib/libexiflite.a   the static library; lib/cmake/exiflite/ (find_package)
                     and lib/pkgconfig/exiflite.pc describe this one
+                    (link zlib too: -lexiflite -lz; find_package and
+                    pkg-config --static add it)
 lib/libexiflite.so  the shared library (a link to libexiflite.so.X.Y.Z,
                     as is the soname link libexiflite.so.0.Y -- from
                     version 1 on libexiflite.so.X); a plain -lexiflite
@@ -217,6 +237,8 @@ exiflite for macOS (11 or newer, universal: arm64 and x86_64)
 bin/exiflite           the command-line tool
 lib/libexiflite.a      the static library; lib/cmake/exiflite/ (find_package)
                        and lib/pkgconfig/exiflite.pc describe this one
+                       (link zlib too: -lexiflite -lz, the system's;
+                       find_package and pkg-config --static add it)
 lib/libexiflite.dylib  the shared library (a link to
                        libexiflite.X.Y.Z.dylib), install name
                        @rpath/libexiflite.0.Y.dylib (from version 1 on
@@ -239,19 +261,24 @@ exiflite for Windows (x64: MSVC, and a static library for MinGW-w64)
 bin\exiflite.exe        the command-line tool (static C runtime, no
                         redistributable needed)
 lib\exiflite.lib        the static library for MSVC (/MD); define
-                        EXIFLITE_STATIC when compiling against it.
+                        EXIFLITE_STATIC when compiling against it and
+                        link lib\zlib.lib too.
                         lib\cmake\exiflite\ (find_package) and
                         lib\pkgconfig\exiflite.pc describe this one and
-                        define it for you.
+                        do both for you.
 bin\exiflite.dll        the shared library (static C runtime) with its
 lib\exiflite_dll.lib    import library for MSVC; do not define
                         EXIFLITE_STATIC
 lib\libexiflite.a       the static library for MinGW-w64 (GCC, x86_64,
                         msvcrt; it needs nothing but KERNEL32 and msvcrt):
                         compile with -DEXIFLITE_STATIC and link with
-                        -Llib -lexiflite, which picks this file before
-                        exiflite.lib -- the flags lib\pkgconfig\exiflite.pc
-                        gives. lib\cmake\exiflite\ is for MSVC only.
+                        -Llib -lexiflite -lz, which picks these files
+                        before exiflite.lib and zlib.lib -- the flags
+                        pkg-config --static gives with lib\pkgconfig.
+                        lib\cmake\exiflite\ is for MSVC only.
+lib\zlib.lib, lib\libz.a
+include\zlib.h, zconf.h zlib (zlib.net), which the static libraries need
+                        (MSVC /MD, MinGW-w64)
 include\exiflite.h      the header
 
 See README.md for the C API and the command line.

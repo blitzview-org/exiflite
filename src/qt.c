@@ -393,7 +393,7 @@ static int qt_xmp(qt_walk* w, int64_t off, int64_t len)
     if (!(p = exl_bytes(w->c, off, (size_t)len)))
         return EXL_OK;
     memset(&found, 0, sizeof found);
-    if ((rc = xmp_subjects(w->c, (const char*)p, (size_t)len, &why, &found)) != EXL_OK)
+    if ((rc = xmp_subjects(w->c, (const char*)p, (size_t)len, &why, &found, 0)) != EXL_OK)
         return rc;
     if (why) {
         exl_fail(w->c, why);
@@ -406,6 +406,14 @@ static int qt_xmp(qt_walk* w, int64_t off, int64_t len)
             exl_doubt(w->c, t, "XMP may give the tag");
     if (found.gps || (found.names & QT_GPS))
         qt_doubt(w, QT_GPS, "XMP may give the tag");
+    if (found.dates_odd)
+        exl_doubt_dates(w->c, "XMP read differently or as a further directory");
+    if (found.hdrp3)
+        exl_doubt(w->c, EXL_T_CREATEDATE, "CreateDate in HDR+ maker notes");
+    for (t = 0; t < EXL_T_COUNT; ++t)
+        if (found.hdrp_unread || (found.hdrp_names & QB(t)))
+            exl_doubt(w->c, t, found.hdrp_unread ? "HDR+ maker notes not looked into"
+                                                  : "tag name in HDR+ maker notes");
     return EXL_OK;
 }
 

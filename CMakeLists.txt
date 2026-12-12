@@ -34,7 +34,6 @@ option(EXIFLITE_BUILD_CLI    "Build the exiflite command-line tool"             
 option(EXIFLITE_BUILD_EXAMPLES "Build the examples (ffmpeg_xmp only where FFmpeg's libavformat is found)" ${EXIFLITE_TOP_LEVEL})
 option(EXIFLITE_INSTALL      "Install the library, header and package files"     ${EXIFLITE_TOP_LEVEL})
 option(EXIFLITE_SANITIZE     "Build with AddressSanitizer and UBSan (GCC/Clang)" OFF)
-option(EXIFLITE_AMALGAMATION "Build the library from dist/exiflite.c (make amalgamation)" OFF)
 
 if(NOT DEFINED CMAKE_C_STANDARD)
     set(CMAKE_C_STANDARD 99)
@@ -68,27 +67,33 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     endif()
 endif()
 
-if(EXIFLITE_AMALGAMATION)
-    set(EXIFLITE_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/dist")
-    set(EXIFLITE_SOURCES "${PROJECT_SOURCE_DIR}/dist/exiflite.c")
-    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/dist/exiflite.c")
-        message(FATAL_ERROR "dist/exiflite.c is missing: run `make amalgamation` first")
-    endif()
-else()
-    set(EXIFLITE_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/src")
-    set(EXIFLITE_SOURCES
-        src/core.c
-        src/file.c
-        src/iptc.c
-        src/jpeg.c
-        src/num.c
-        src/qt.c
-        src/tiff.c
-        src/xmp.c)
+set(EXIFLITE_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/src")
+set(EXIFLITE_SOURCES
+    src/core.c
+    src/file.c
+    src/hdrp.c
+    src/iptc.c
+    src/jpeg.c
+    src/num.c
+    src/qt.c
+    src/tiff.c
+    src/xmp.c)
+
+# zlib inflates Google's HDR+ maker notes (hdrp.c), as IO::Uncompress::Gunzip
+# does for ExifTool. A user of the static library links it too: CMake's
+# find_package(exiflite) finds it (find_dependency), pkg-config --static
+# adds it (Libs.private).
+# (on Windows zlib's own static build, as vcpkg installs it, names the
+# library zs.lib, which FindZLIB looks for only with ZLIB_USE_STATIC_LIBS;
+# its list still ends in zlib, so an import library is found as well)
+if(WIN32 AND NOT DEFINED ZLIB_USE_STATIC_LIBS)
+    set(ZLIB_USE_STATIC_LIBS ON)
 endif()
+find_package(ZLIB REQUIRED)
 
 add_library(exiflite ${EXIFLITE_SOURCES})
 add_library(exiflite::exiflite ALIAS exiflite)
+target_link_libraries(exiflite PRIVATE ZLIB::ZLIB)
 target_include_directories(exiflite PUBLIC
     $<BUILD_INTERFACE:${EXIFLITE_INCLUDE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -185,7 +190,15 @@ if(EXIFLITE_INSTALL)
     install(FILES "${EXIFLITE_INCLUDE_DIR}/exiflite.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(EXPORT exifliteTargets NAMESPACE exiflite::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/exiflite)
+    # zlib for the static library: the one next to exiflite when the
+    # package carries one (the Windows zip), else wherever CMake finds it
     file(WRITE "${PROJECT_BINARY_DIR}/exiflite-config.cmake"
+        "include(CMakeFindDependencyMacro)\n"
+        "get_filename_component(_exiflite_prefix \"\${CMAKE_CURRENT_LIST_DIR}/../../..\" ABSOLUTE)\n"
+        "if(NOT ZLIB_ROOT AND EXISTS \"\${_exiflite_prefix}/include/zlib.h\")\n"
+        "    set(ZLIB_ROOT \"\${_exiflite_prefix}\")\n"
+        "endif()\n"
+        "find_dependency(ZLIB)\n"
         "include(\"\${CMAKE_CURRENT_LIST_DIR}/exifliteTargets.cmake\")\n")
     # find_package(exiflite X.Y) accepts what the soname accepts
     include(CMakePackageConfigHelpers)

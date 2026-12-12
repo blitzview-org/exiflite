@@ -14,19 +14,21 @@
 --
 --               The matrix covers exactly the subset exiflite implements
 --               (src/exiflite_cli.c): the options -fast, -j, -s, -s -s, -S,
---               -n, -q and -ver, and the tags below, plain and
+--               -n, -q, -G[0|1|0:1] and -ver, and the tags below, plain and
 --               group-qualified.
 --
 --               Groups (Cases.GROUPS):
 --                 read   every option set x { all tags, letter-case variants,
---                        no tag (compared as a subset) },
+--                        no tag (compared as a subset) }, and the -G option
+--                        sets x { all tags, letter-case variants },
 --                        one case per JPEG image
 --                 tag    every tag alone with -fast and -fast -j -n, one case
 --                        per JPEG image
 --                 multi  every option set x the same option and tag sets
 --                        over a few lists of two and three files
 --                 misc   calls without a file (-ver)
---                 video  every option set x { the video tags, no tag } over
+--                 video  every option set x { the video tags, no tag }, and
+--                        the -G option sets x the video tags, over
 --                        the QuickTime-family test images (MOV, M4A)
 --                 neg    calls exiflite must decline (an option or tag outside
 --                        the subset, a file it does not read);
@@ -60,6 +62,18 @@ local OPTIONS = {
     { label = 'j-q',  args = '-fast -j -q' },
 }
 
+-- The group options (-G), run with tags only and without -j: without tags
+-- exiftool sorts its output by group, and with -j it also prints the tags
+-- of the same name a group of higher priority hides, neither of which
+-- exiflite reproduces.
+local GOPTIONS = {
+    { label = 'G',       args = '-fast -G' },
+    { label = 'G1-s',    args = '-fast -G1 -s' },
+    { label = 'G-vs',    args = '-fast -G -S' },
+    { label = 'G0-1-n',  args = '-fast -G0:1 -n' },
+    { label = 'Gc0-1-s', args = '-fast -G:0:1 -s' },
+}
+
 -- The requests exiflite takes, in the form of its exiflite_tagid list
 -- (exiflite.h). (ThumbnailImage is known to it but never reproduced
 -- exactly, so it is not part of the matrix.)
@@ -67,6 +81,7 @@ local TAGS = {
     'DateTimeOriginal', 'OffsetTimeOriginal', 'XMP:Subject', 'IPTC:Keywords', 'Orientation',
     'ImageWidth', 'ImageHeight', 'ThumbnailOffset', 'ThumbnailLength',
     'GPSLatitude', 'GPSLongitude', 'GPSAltitude', 'GPSPosition',
+    'CreateDate', 'MediaCreateDate', 'CreationDate',
 }
 
 -- 'case': the same requests in other letter case, which exiftool (and so
@@ -77,7 +92,8 @@ local TAG_SETS = {
     { label = 'all',  args = '-' .. table.concat(TAGS, ' -') },
     { label = 'sub',  args = '' },
     { label = 'case', args = '-xmp:subject -datetimeoriginal -IPTC:KEYWORDS ' ..
-                             '-orientation -IMAGEWIDTH -thumbnailoffset -gpsposition -GPSLATITUDE' },
+                             '-orientation -IMAGEWIDTH -thumbnailoffset -gpsposition -GPSLATITUDE ' ..
+                             '-createdate -CREATIONDATE' },
 }
 
 -- The option sets the single tags run with.
@@ -103,6 +119,7 @@ local function cross(opts, tagSets)
 end
 
 local READ = cross(OPTIONS, TAG_SETS)
+for _, r in ipairs(cross(GOPTIONS, { TAG_SETS[1], TAG_SETS[3] })) do READ[#READ + 1] = r end
 
 local TAG = {}
 for _, o in ipairs(TAG_OPTIONS) do
@@ -117,12 +134,13 @@ end
 local function row(optLabel, tagLabel)
     local o, t
     for _, x in ipairs(OPTIONS) do if x.label == optLabel then o = x end end
+    for _, x in ipairs(GOPTIONS) do if x.label == optLabel then o = x end end
     for _, x in ipairs(TAG_SETS) do if x.label == tagLabel then t = x end end
     return { label = o.label .. '.' .. t.label,
              args = o.args .. (t.args ~= '' and ' ' .. t.args or '') .. ' @@' }
 end
 Cases.CORPUS = { row('j-n', 'all'), row('s', 'all'), row('j', 'case'), row('fast', 'sub'),
-                 row('j-n', 'sub') }
+                 row('j-n', 'sub'), row('G1-s', 'all'), row('G', 'case') }
 
 -- The video rows (TEST_CORPUS_ROWS=video): the tags exiflite reads from a
 -- QuickTime-family file, with -j -n and -s, and no tag at all.
@@ -137,6 +155,7 @@ Cases.CORPUS_ROWS = {
     video = {
         { label = 'j-n.video', args = '-fast -j -n ' .. VIDEO_ARGS .. ' @@' },
         { label = 's.video',   args = '-fast -s ' .. VIDEO_ARGS .. ' @@' },
+        { label = 'G1-s.video', args = '-fast -G1 -s ' .. VIDEO_ARGS .. ' @@' },
         row('fast', 'sub'),
         row('j-n', 'sub'),
     },
@@ -169,6 +188,11 @@ for _, file in ipairs({ 'QuickTime.mov', 'QuickTime.m4a' }) do
                               images = { file } }
         VIDEO[#VIDEO + 1] = { label = o.label .. '.sub', args = o.args .. ' @@', images = { file } }
     end
+    for _, o in ipairs(GOPTIONS) do
+        VIDEO[#VIDEO + 1] = { label = o.label .. '.video',
+                              args = o.args .. ' -' .. table.concat(GOLDEN_VIDEO_TAGS, ' -') .. ' @@',
+                              images = { file } }
+    end
 end
 
 -- Calls exiflite must decline. Canon.jpg and Apple.jpg (which has a
@@ -176,7 +200,8 @@ end
 -- the call, not the file.
 local NEG = {
     { label = 'opt-a',     args = '-fast -a -DateTimeOriginal @@',      images = { 'Canon.jpg' } },
-    { label = 'opt-G1',    args = '-fast -G1 -DateTimeOriginal @@',     images = { 'Canon.jpg' } },
+    { label = 'opt-G2',    args = '-fast -G2 -DateTimeOriginal @@',     images = { 'Canon.jpg' } },
+    { label = 'opt-G-j',   args = '-fast -G1 -j -DateTimeOriginal @@',  images = { 'Canon.jpg' } },
     { label = 'opt-b',     args = '-fast -b -DateTimeOriginal @@',      images = { 'Canon.jpg' } },
     { label = 'tag-LensModel', args = '-fast -LensModel @@',            images = { 'Apple.jpg' } },
     -- requests outside the list: another group, no group

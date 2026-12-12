@@ -53,7 +53,8 @@ if not outdir then
     os.exit(2)
 end
 
-local LABEL = { exiftool = 'Perl ExifTool', lexiftool = 'lexiftool', exiv2 = 'Exiv2', exiflite = 'exiflite' }
+local LABEL = { exiftool = 'Perl ExifTool', lexiftool = 'lexiftool', exiv2 = 'Exiv2', libexif = 'libexif',
+                exiflite = 'exiflite' }
 local REF = 'exiftool'
 -- the tools without a -stay_open session: no session cases, so no split of
 -- the single call and no processing figure
@@ -184,8 +185,25 @@ local API_CALL = {
     exiftool  = 'Image::ExifTool ImageInfo, in Perl',
     lexiftool = 'C API, lexiftool_image_info',
     exiv2     = 'libexiv2, open + readMetadata',
+    libexif   = 'ExifLoader + exif_data_load_data (EXIF only)',
     exiflite  = 'C API, exiflite_read_file',
 }
+-- the tools of the in-process block: those of the command-line part, and
+-- libraries timed only in process (libexif, which has no tool of the same
+-- answers), before exiflite
+local API_TOOLS = {}
+for _, t in ipairs(TOOLS) do API_TOOLS[#API_TOOLS + 1] = t end
+if haveApi then
+    for t in (apiMeta.api_tools or ''):gmatch('%S+') do
+        local known = not LABEL[t]
+        for _, u in ipairs(API_TOOLS) do if u == t then known = true end end
+        if not known then
+            local at = #API_TOOLS + 1
+            for i, u in ipairs(API_TOOLS) do if u == 'exiflite' then at = i end end
+            table.insert(API_TOOLS, at, t)
+        end
+    end
+end
 
 -- formatting ------------------------------------------------------------------
 
@@ -242,6 +260,7 @@ local function versionLine()
     local p = { string.format('exiflite %s', meta.exiflite_version or meta.identity or '?') }
     if meta.lexiftool_version then p[#p + 1] = string.format('lexiftool %s', meta.lexiftool_version) end
     if meta.exiv2_version then p[#p + 1] = string.format('Exiv2 %s', meta.exiv2_version) end
+    if haveApi and api.mix.libexif then p[#p + 1] = string.format('libexif %s', api.mix.libexif.version) end
     p[#p + 1] = string.format('Perl ExifTool %s', meta.exiftool_version or '?')
     return table.concat(p, ', ')
 end
@@ -319,8 +338,10 @@ if haveApi then
     out(string.format('Each library reads the files in one process of its own, with no process start, no module loading '
         .. 'and no output in the time: one warm-up round over the files, then rounds for %s s (at least 5); '
         .. 'the figure is the median round per file. The mix and the directory are the files above. '
-        .. 'Every library is asked for the same tags (Exiv2: the corresponding keys and the image size), '
-        .. 'with FastScan for the ExifTools; exiflite\'s values are checked against Image::ExifTool\'s before timing.',
+        .. 'Every library is asked for the same tags (Exiv2: the corresponding keys and the image size; '
+        .. 'libexif: the EXIF entries among them, it reads no XMP, IPTC or JPEG frame), '
+        .. 'with FastScan for the ExifTools; exiflite\'s values are checked against Image::ExifTool\'s before timing, '
+        .. 'Exiv2\'s and libexif\'s DateTimeOriginal as well.',
         apiMeta.api_seconds or '?'))
     out('')
     if apiMeta.api_differs and apiMeta.api_differs ~= '' then
@@ -329,7 +350,7 @@ if haveApi then
     end
     out('| Library | Call | Mix µs/file | faster by | Directory µs/file | Files/s | faster by |')
     out('|---|---|---:|---:|---:|---:|---:|')
-    for _, t in ipairs(TOOLS) do
+    for _, t in ipairs(API_TOOLS) do
         local m, d = api.mix[t], api.dir and api.dir[t]
         if m then
             out(string.format('| %s %s | %s | %s | %s | %s | %s | %s |', LABEL[t], m.version, API_CALL[t] or '',
@@ -430,11 +451,13 @@ local function svg(theme)
               exiftool = { '#8b949e', '#6e7681', '#484f58' },
               lexiftool = { '#79c0ff', '#58a6ff', '#1f6feb' },
               exiv2 = { '#ffa657', '#f0883e', '#bd561d' },
+              libexif = { '#d2a8ff', '#bc8cff', '#8957e5' },
               exiflite = { '#7ee787', '#3fb950', '#238636' } }
         or  { text = '#1f2328', muted = '#59636e', line = '#d1d9e0',
               exiftool = { '#6e7781', '#8c959f', '#afb8c1' },
               lexiftool = { '#0550ae', '#0969da', '#54aeff' },
               exiv2 = { '#953800', '#bc4c00', '#fb8f44' },
+              libexif = { '#6639ba', '#8250df', '#c297ff' },
               exiflite = { '#116329', '#1a7f37', '#4ac26b' } }
     local W, x0, bw, xr = 880, 236, 400, 864      -- width, bar start, bar width, ratio column (right edge)
     local barH, gap = 13, 3
@@ -449,17 +472,18 @@ local function svg(theme)
     end
     local function total(v) if type(v) == 'table' then local s = 0; for _, x in ipairs(v) do s = s + x end; return s end return v end
     -- rows: { label, note, [tool] = a number or a list of segments }
-    local function block(title, unit, rows, fmt, higherIsBetter)
+    local function block(title, unit, rows, fmt, higherIsBetter, tools)
+        tools = tools or TOOLS
         y = y + 30
         text(16, y, title, 15, { bold = true })
         text(xr, y, unit, 12, { anchor = 'end', color = col.muted })
         y = y + 9
         local max = 0
-        for _, r in ipairs(rows) do for _, t in ipairs(TOOLS) do max = math.max(max, total(r[t] or 0)) end end
+        for _, r in ipairs(rows) do for _, t in ipairs(tools) do max = math.max(max, total(r[t] or 0)) end end
         if max <= 0 then max = 1 end
         for _, r in ipairs(rows) do
             local shown = {}      -- the tools with a value in this row
-            for _, t in ipairs(TOOLS) do if r[t] then shown[#shown + 1] = t end end
+            for _, t in ipairs(tools) do if r[t] then shown[#shown + 1] = t end end
             local rowH = math.max(#shown * (barH + gap) + 12, r.note2 and 58 or 42)
             local top = y
             text(16, top + 17, r.label, 13.5)
@@ -513,11 +537,13 @@ local function svg(theme)
         exiftool  = meta.exiftool_version,
         lexiftool = meta.lexiftool_version,
         exiv2     = meta.exiv2_version,
+        libexif   = haveApi and api.mix.libexif and api.mix.libexif.version,
         exiflite  = meta.exiflite_version or meta.identity,
     }
-    for _, t in ipairs(TOOLS) do
+    for _, t in ipairs(API_TOOLS) do
         add(string.format('<rect x="16" y="%g" width="13" height="12" fill="%s"/>', y - 10, col[t][2]))
-        text(34, y, LABEL[t] .. ' ' .. (VERSION[t] or '?'), 13.5)
+        local v = VERSION[t] or (haveApi and api.mix[t] and api.mix[t].version)
+        text(34, y, LABEL[t] .. ' ' .. (v or '?'), 13.5)
         y = y + 19
     end
     y = y + 3
@@ -558,15 +584,15 @@ local function svg(theme)
     if haveApi then
         local rows = {}
         local mixRow = { label = 'read a file', note = string.format('mean over the %d JPEGs of the mix', api.mix[REF].files) }
-        for _, t in ipairs(TOOLS) do mixRow[t] = api.mix[t] and api.mix[t].median end
+        for _, t in ipairs(API_TOOLS) do mixRow[t] = api.mix[t] and api.mix[t].median end
         rows[1] = mixRow
         if api.dir and api.dir[REF] then
             local dirRow = { label = 'read them all', note = string.format('%d JPEGs, per file', api.dir[REF].files) }
-            for _, t in ipairs(TOOLS) do dirRow[t] = api.dir[t] and api.dir[t].median end
+            for _, t in ipairs(API_TOOLS) do dirRow[t] = api.dir[t] and api.dir[t].median end
             rows[2] = dirRow
         end
         block('In process: the library alone (per file, median of the rounds)', 'µs', rows,
-            function(v) return string.format('%s µs  (%.0f files/s)', us(v), 1 / v) end)
+            function(v) return string.format('%s µs  (%.0f files/s)', us(v), 1 / v) end, false, API_TOOLS)
     end
     local memRows = {}
     local haveMix, haveDir = #mix > 0, dir and dir[REF].rss
@@ -597,7 +623,8 @@ local function svg(theme)
     y = y + 16
     if haveApi then
         text(16, y, 'In process: Perl ExifTool = Image::ExifTool ImageInfo in a Perl loop, lexiftool and exiflite = their C APIs, '
-            .. 'Exiv2 = libexiv2; FastScan for the ExifTools.', 11.5, { color = col.muted })
+            .. 'Exiv2 = libexiv2' .. (api.mix.libexif and ', libexif: EXIF only' or '') .. '; FastScan for the ExifTools.',
+            11.5, { color = col.muted })
         y = y + 16
     end
     text(16, y, 'Files: ' .. table.concat(mixNames, ', ') .. ' (vendor/exiftool/t/images).', 11.5, { color = col.muted })
@@ -666,7 +693,7 @@ if haveApi then
     for _, c in ipairs { 'mix', 'dir' } do
         if api[c] then
             local q = {}
-            for _, t in ipairs(TOOLS) do
+            for _, t in ipairs(API_TOOLS) do
                 local a = api[c][t]
                 if a then
                     q[#q + 1] = string.format('%s: { "files": %d, "rounds": %d, "median_per_file": %s, "min_per_file": %s, "version": %s }',

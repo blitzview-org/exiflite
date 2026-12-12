@@ -100,8 +100,14 @@ typedef struct core_chunk {
     int64_t  off;
     size_t   len;      /* bytes held */
     size_t   cap;
-    uint8_t* data;
+    uint8_t* data;     /* 64-byte aligned within mem */
+    uint8_t* mem;      /* the allocation */
 } core_chunk;
+
+/* The alignment of the chunks' data: a caller's read lands there, and
+ * copying into a destination off a cache line can cost the kernel several
+ * times as much as into an aligned one. */
+#define CORE_ALIGN 64u
 
 typedef struct core_req {
     char*       text;                        /* copy of the request        */
@@ -305,7 +311,7 @@ EXIFLITE_API void exiflite_free(exiflite* h)
         free(h->req[r].text);
     free(h->req);
     for (i = 0; i < h->capchunks; ++i)
-        free(h->chunks[i].data);
+        free(h->chunks[i].mem);
     free(h->chunks);
     free(h->ctx.entries);
     free(h->ctx.arena);
@@ -322,15 +328,21 @@ EXIFLITE_API void exiflite_free(exiflite* h)
 static int core_reserve(core_chunk* ch, size_t len)
 {
     size_t   want = ch->len + len;
-    uint8_t* p;
+    uint8_t *mem, *data;
     if (want <= ch->cap)
         return 1;
     if (want < ch->cap * 2)
         want = ch->cap * 2;
-    p = (uint8_t*)realloc(ch->data, want);
-    if (!p)
+    /* a new allocation, aligned by hand (C99 has no aligned_alloc) */
+    mem = (uint8_t*)malloc(want + CORE_ALIGN - 1);
+    if (!mem)
         return 0;
-    ch->data = p;
+    data = mem + (CORE_ALIGN - (size_t)((uintptr_t)mem % CORE_ALIGN)) % CORE_ALIGN;
+    if (ch->len)
+        memcpy(data, ch->data, ch->len);
+    free(ch->mem);
+    ch->mem = mem;
+    ch->data = data;
     ch->cap = want;
     return 1;
 }
@@ -549,6 +561,14 @@ EXIFLITE_PRIVATE void exl_doubt(exl_ctx* c, int t, const char* why)
 {
     if (!c->doubt[t])
         c->doubt[t] = why;
+}
+
+EXIFLITE_PRIVATE void exl_doubt_dates(exl_ctx* c, const char* why)
+{
+    int t;
+    for (t = 0; t < EXL_T_COUNT; ++t)
+        if (EXL_DATE_TAGS & (1ul << t))
+            exl_doubt(c, t, why);
 }
 
 EXIFLITE_PRIVATE void exl_scope(exl_ctx* c, int t, const char* why)
@@ -986,5 +1006,5 @@ EXIFLITE_API int exiflite_version_number(void)
 
 EXIFLITE_API const char* exiflite_exiftool_version(void)
 {
-    return "13.64";
+    return "13.68";
 }

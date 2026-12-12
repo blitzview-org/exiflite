@@ -20,7 +20,8 @@ name: Benchmark
 #
 # Then the libraries in process (tools/bench_api.sh): Image::ExifTool in a
 # Perl loop, lexiftool's C API package from the same pre-release, libexiv2
-# (apt) and exiflite's static library from the Linux package of the run.
+# and libexif (apt) and exiflite's static library from the Linux package of
+# the run.
 #
 # Not a workflow of its own: the CI workflow (ci.yml) calls it on a push
 # to master, the release workflow (release.yml) on a version tag, each with
@@ -49,10 +50,10 @@ jobs:
           submodules: true    # vendor/exiftool: the Perl original and the test images
           fetch-depth: 0      # git describe: the build's identity in the report
 
-      - name: install hyperfine, GNU time, jq, Lua and Exiv2 (tool and library)
+      - name: install hyperfine, GNU time, jq, Lua, Exiv2 (tool and library) and libexif
         run: |
           sudo apt-get update -qq || echo "::warning::apt-get update reported errors (a third-party package source of the runner); installing from the Ubuntu archive anyway"
-          sudo apt-get install -y --no-install-recommends hyperfine time jq lua5.4 exiv2 libexiv2-dev pkg-config g++
+          sudo apt-get install -y --no-install-recommends hyperfine time jq lua5.4 exiv2 libexiv2-dev libexif-dev pkg-config g++
           hyperfine --version
           exiv2 --version | head -1
 
@@ -65,7 +66,7 @@ jobs:
         id: exiflite
         run: |
           cd build/package
-          unzip -q exiflite-linux-*.zip -x 'exiflite-amalgamation-*'
+          unzip -q exiflite-linux-*.zip
           exe=$(ls -d "$PWD"/exiflite-linux-*/bin/exiflite)
           "$exe" -ver -v
           echo "cmd=$exe" >> "$GITHUB_OUTPUT"
@@ -101,7 +102,7 @@ jobs:
         env:
           LEXIFTOOL_CAPI: ${{ steps.lexiftool.outputs.capi }}
         run: |
-          BENCH_LUA=lua5.4 BENCH_EXIV2_API=1 tools/bench_api.sh build/bench vendor/exiftool/lib \
+          BENCH_LUA=lua5.4 BENCH_EXIV2_API=1 BENCH_LIBEXIF_API=1 tools/bench_api.sh build/bench vendor/exiftool/lib \
             "${{ steps.exiflite.outputs.prefix }}" "$LEXIFTOOL_CAPI"
           cat build/bench/README.md >> "$GITHUB_STEP_SUMMARY"
 

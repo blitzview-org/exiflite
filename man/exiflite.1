@@ -9,6 +9,7 @@ exiflite \- read image metadata exactly as exiftool \-fast does
 .RS 4
 .nf
 exiflite [\-fast] [\-j] [\-s | \-s \-s | \-S] [\-n] [\-q] [\-TAG...] FILE...
+exiflite [\-fast] \-G[0|1|0:1] [\-s | \-s \-s | \-S] [\-n] [\-q] \-TAG... FILE...
 exiflite \-stay_open True \-@ ARGFILE
 exiflite \-ver [\-v]
 exiflite [\-h | \-help | \-\-help]
@@ -54,7 +55,7 @@ exiftool)" goes to standard error, and the exit status is 3. A file in a
 format exiflite does not read gets no tags and such a line.
 .PP
 The formats read are JPEG and the QuickTime family (MOV, MP4, M4V, M4A,
-3GP); a tag of the one format requested from the other (CreateDate from a
+3GP); a tag of the one format requested from the other (Rotation from a
 JPEG, Keywords from a video) is declined.
 .SH OPTIONS
 .TP
@@ -75,6 +76,14 @@ Tag names instead of descriptions; given twice (\fB\-s \-s\fR) or as
 \fB\-n\fR
 Numerical values (ValueConv) instead of printed ones (PrintConv), as
 exiftool's \fB\-n\fR.
+.TP
+\fB\-G\fR, \fB\-G0\fR, \fB\-G1\fR, \fB\-G0:1\fR
+Each tag with its group, as exiftool's \fB\-G\fR: family 0 ("EXIF"),
+family 1 ("ExifIFD"), or both joined with a colon, where a repeated or
+empty group name is dropped unless the list starts with a colon
+(\fB\-G:0:1\fR). Only with tags and without \fB\-j\fR: without tags exiftool
+sorts its output by group, and with \fB\-j\fR it also prints the tags of
+the same name that a group of higher priority hides.
 .TP
 \fB\-q\fR
 No file headers and no summary line.
@@ -124,7 +133,10 @@ Composite tags of QuickTime's GPSCoordinates)
 .IP \(bu 2
 \fB\-CreateDate\fR, \fB\-MediaCreateDate\fR (QuickTime movie and media header,
 UTC as stored), \fB\-CreationDate\fR, \fB\-AndroidTimeZone\fR (QuickTime keys),
-\fB\-Rotation\fR (the matrix of the video track)
+\fB\-Rotation\fR (the matrix of the video track); in a JPEG, \fB\-CreateDate\fR
+is EXIF's or the XMP xmp:CreateDate, and \fB\-MediaCreateDate\fR and
+\fB\-CreationDate\fR have no source exiflite reads (a file holding them is
+declined)
 .SH EXIT STATUS
 .TP
 \fB0\fR
