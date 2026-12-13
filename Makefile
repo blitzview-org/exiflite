@@ -69,27 +69,61 @@ check-man: ## Fail when man/ or the help text is not what doc/ generates (needs 
 
 # Installation of the release build: PREFIX (default /usr/local), DESTDIR
 # for staged installs. PREFIX goes into the configuration as well, since
-# exiflite.pc carries it. uninstall removes what the last install recorded
-# in build/release/install_manifest.txt, and then the directories of its
-# own (named exiflite, as lib/cmake/exiflite) when they are empty.
+# exiflite.pc carries it. install builds as the calling user and runs the
+# installation through sudo only when the target is not writable, so the
+# password prompt comes exactly when it is needed; `make install
+# PREFIX=$HOME/.local` or packaging with DESTDIR needs no sudo. Run as root
+# (`sudo make install`), nothing is configured or built -- that would leave
+# root-owned files in build/release -- and the existing release build is
+# installed, provided it was configured for the same PREFIX.
+#
+# install also puts an uninstaller into the installed tree,
+# share/exiflite/uninstall.sh (from tools/uninstall.sh.in, with the list of
+# installed files relative to the prefix), which removes exiflite again
+# without a build directory or a checkout. uninstall runs it, through sudo
+# under the same rule as install.
 PREFIX ?= /usr/local
 DESTDIR ?=
+UNINSTALLER = share/exiflite/uninstall.sh
 
-install: ## Install the release build (PREFIX=/usr/local, DESTDIR=)
-	$(CMAKE) -S . -B $(RELEASE_DIR) -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$(PREFIX)"
-	$(CMAKE) --build $(RELEASE_DIR)
-	DESTDIR="$(DESTDIR)" $(CMAKE) --install $(RELEASE_DIR) --prefix "$(PREFIX)"
+# Prints "sudo" when the nearest existing parent of $(1) is not writable and
+# we are not root.
+define exl_sudo_for
+d="$(1)"; while [ ! -e "$$d" ]; do d=$$(dirname "$$d"); done; \
+if [ "$$(id -u)" -ne 0 ] && [ ! -w "$$d" ]; then echo sudo; fi
+endef
 
-uninstall: ## Remove the files of the last install (same DESTDIR)
-	@test -f $(RELEASE_DIR)/install_manifest.txt || { echo "no $(RELEASE_DIR)/install_manifest.txt: nothing installed" >&2; exit 1; }
-	@while IFS= read -r f || [ -n "$$f" ]; do \
-	    case "$$f" in "$(DESTDIR)"/*) ;; *) f="$(DESTDIR)$$f" ;; esac; \
-	    if [ -f "$$f" ] || [ -L "$$f" ]; then echo "rm $$f"; rm -f "$$f"; fi; \
-	done < $(RELEASE_DIR)/install_manifest.txt
-	@sed -n 's|/[^/]*$$||p' $(RELEASE_DIR)/install_manifest.txt | sort -u | while IFS= read -r d; do \
-	    case "$$d" in "$(DESTDIR)"/*) ;; *) d="$(DESTDIR)$$d" ;; esac; \
-	    case "$$d" in */exiflite) rmdir "$$d" 2>/dev/null && echo "rmdir $$d" || true ;; esac; \
-	done
+install: ## Build the release as you, install it (sudo only when needed; PREFIX=/usr/local, DESTDIR=)
+	@if [ "$$(id -u)" -ne 0 ]; then \
+	    $(CMAKE) -S . -B $(RELEASE_DIR) -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$(PREFIX)" && \
+	    $(CMAKE) --build $(RELEASE_DIR) || exit 1; \
+	else \
+	    c=$(RELEASE_DIR)/CMakeCache.txt; \
+	    [ -f "$$c" ] || { echo "no release build in $(RELEASE_DIR) -- run 'make install' as your user (it asks for sudo itself)" >&2; exit 1; }; \
+	    p=$$(sed -n 's/^CMAKE_INSTALL_PREFIX:[A-Z]*=//p' "$$c"); \
+	    [ "$$p" = "$(PREFIX)" ] || { echo "$(RELEASE_DIR) is configured for PREFIX=$$p, not $(PREFIX) -- run 'make install PREFIX=$(PREFIX)' as your user" >&2; exit 1; }; \
+	fi
+	@SUDO=$$($(call exl_sudo_for,$(DESTDIR)$(PREFIX))); \
+	if [ -n "$$SUDO" ]; then echo "Installing to $(DESTDIR)$(PREFIX) needs root -- using sudo."; fi; \
+	$$SUDO env DESTDIR="$(DESTDIR)" $(CMAKE) --install $(RELEASE_DIR) --prefix "$(PREFIX)" || exit 1; \
+	tmp=$$(mktemp) && trap 'rm -f "$$tmp" "$$tmp.files"' EXIT && \
+	{ awk -v d="$(DESTDIR)" -v p="$(PREFIX)/" 'd != "" && index($$0, d) == 1 { $$0 = substr($$0, length(d) + 1) } \
+	      index($$0, p) != 1 { print "not under the prefix: " $$0 > "/dev/stderr"; bad = 1; next } \
+	      { print substr($$0, length(p) + 1) } END { exit bad }' $(RELEASE_DIR)/install_manifest.txt && \
+	  echo "$(UNINSTALLER)"; } > "$$tmp.files" && \
+	awk -v list="$$tmp.files" '$$0 == "@FILES@" { while ((getline l < list) > 0) print l; next } { print }' \
+	    tools/uninstall.sh.in > "$$tmp" && \
+	$$SUDO mkdir -p "$(DESTDIR)$(PREFIX)/$(dir $(UNINSTALLER))" && \
+	$$SUDO cp "$$tmp" "$(DESTDIR)$(PREFIX)/$(UNINSTALLER)" && \
+	$$SUDO chmod 755 "$(DESTDIR)$(PREFIX)/$(UNINSTALLER)" && \
+	echo "-- Installing: $(DESTDIR)$(PREFIX)/$(UNINSTALLER)"
+
+uninstall: ## Remove the install under PREFIX (same DESTDIR; sudo only when needed)
+	@u="$(DESTDIR)$(PREFIX)/$(UNINSTALLER)"; \
+	test -f "$$u" || { echo "no $$u: nothing installed under $(DESTDIR)$(PREFIX)" >&2; exit 1; }; \
+	SUDO=$$($(call exl_sudo_for,$(DESTDIR)$(PREFIX))); \
+	if [ -n "$$SUDO" ]; then echo "Removing from $(DESTDIR)$(PREFIX) needs root -- using sudo."; fi; \
+	$$SUDO sh "$$u"
 
 # CLI golden tests (src/test-cli/, doc/cli-tests.md): the CLI against the
 # vendored Perl exiftool, byte for byte. They need Perl, Lua with luv

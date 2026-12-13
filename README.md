@@ -155,7 +155,10 @@ linking the static library links zlib too (`-lexiflite -lz`); CMake's
 
 `make build` and `make test` do the same; `make install` installs the
 release build with the man pages (`PREFIX`, default `/usr/local`, and
-`DESTDIR` are honoured). The `vendor/exiftool`
+`DESTDIR` are honoured) and an uninstaller,
+`share/exiflite/uninstall.sh`, that `make uninstall` runs. Both build and
+run as your user and use sudo only when the target is not writable. The
+`vendor/exiftool`
 submodule is needed only for the comparison tests against Perl ExifTool
 ([doc/cli-tests.md](doc/cli-tests.md)).
 

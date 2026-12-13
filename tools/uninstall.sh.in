@@ -1,0 +1,22 @@
+#!/bin/sh
+# Removes what `make install` put into this prefix. Installed as
+# <prefix>/share/exiflite/uninstall.sh; the prefix is taken from the
+# script's own location, so a staged (DESTDIR) or moved tree works the same.
+# Template: `make install` replaces the @FILES@ line with the installed
+# files, one per line, relative to the prefix.
+
+cd "$(dirname "$0")/../.." || exit 1
+
+while IFS= read -r f; do
+    if [ -f "$f" ] || [ -L "$f" ]; then
+        echo "rm $PWD/$f"
+        rm -f "$f"
+    fi
+done <<'END_OF_FILES'
+@FILES@
+END_OF_FILES
+
+for d in lib/cmake/exiflite share/exiflite; do
+    rmdir "$d" 2>/dev/null && echo "rmdir $PWD/$d"
+done
+exit 0
