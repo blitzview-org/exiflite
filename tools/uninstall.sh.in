@@ -1,7 +1,7 @@
 #!/bin/sh
 # Removes what `make install` put into this prefix. Installed as
 # <prefix>/share/exiflite/uninstall.sh; the prefix is taken from the
-# script's own location, so a staged (DESTDIR) or moved tree works the same.
+# script's own location.
 # Template: `make install` replaces the @FILES@ line with the installed
 # files, one per line, relative to the prefix.
 

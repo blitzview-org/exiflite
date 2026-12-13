@@ -80,8 +80,9 @@ check-man: ## Fail when man/ or the help text is not what doc/ generates (needs 
 # install also puts an uninstaller into the installed tree,
 # share/exiflite/uninstall.sh (from tools/uninstall.sh.in, with the list of
 # installed files relative to the prefix), which removes exiflite again
-# without a build directory or a checkout. uninstall runs it, through sudo
-# under the same rule as install.
+# without a build directory or a checkout; uninstall (same PREFIX) runs it.
+# A staged install (DESTDIR, as packaging uses it) gets none: the package
+# manager removes what it installed.
 PREFIX ?= /usr/local
 DESTDIR ?=
 UNINSTALLER = share/exiflite/uninstall.sh
@@ -106,23 +107,23 @@ install: ## Build the release as you, install it (sudo only when needed; PREFIX=
 	@SUDO=$$($(call exl_sudo_for,$(DESTDIR)$(PREFIX))); \
 	if [ -n "$$SUDO" ]; then echo "Installing to $(DESTDIR)$(PREFIX) needs root -- using sudo."; fi; \
 	$$SUDO env DESTDIR="$(DESTDIR)" $(CMAKE) --install $(RELEASE_DIR) --prefix "$(PREFIX)" || exit 1; \
+	[ -z "$(DESTDIR)" ] || exit 0; \
 	tmp=$$(mktemp) && trap 'rm -f "$$tmp" "$$tmp.files"' EXIT && \
-	{ awk -v d="$(DESTDIR)" -v p="$(PREFIX)/" 'd != "" && index($$0, d) == 1 { $$0 = substr($$0, length(d) + 1) } \
-	      index($$0, p) != 1 { print "not under the prefix: " $$0 > "/dev/stderr"; bad = 1; next } \
+	{ awk -v p="$(PREFIX)/" 'index($$0, p) != 1 { print "not under the prefix: " $$0 > "/dev/stderr"; bad = 1; next } \
 	      { print substr($$0, length(p) + 1) } END { exit bad }' $(RELEASE_DIR)/install_manifest.txt && \
 	  echo "$(UNINSTALLER)"; } > "$$tmp.files" && \
 	awk -v list="$$tmp.files" '$$0 == "@FILES@" { while ((getline l < list) > 0) print l; next } { print }' \
 	    tools/uninstall.sh.in > "$$tmp" && \
-	$$SUDO mkdir -p "$(DESTDIR)$(PREFIX)/$(dir $(UNINSTALLER))" && \
-	$$SUDO cp "$$tmp" "$(DESTDIR)$(PREFIX)/$(UNINSTALLER)" && \
-	$$SUDO chmod 755 "$(DESTDIR)$(PREFIX)/$(UNINSTALLER)" && \
-	echo "-- Installing: $(DESTDIR)$(PREFIX)/$(UNINSTALLER)"
+	$$SUDO mkdir -p "$(PREFIX)/$(dir $(UNINSTALLER))" && \
+	$$SUDO cp "$$tmp" "$(PREFIX)/$(UNINSTALLER)" && \
+	$$SUDO chmod 755 "$(PREFIX)/$(UNINSTALLER)" && \
+	echo "-- Installing: $(PREFIX)/$(UNINSTALLER)"
 
-uninstall: ## Remove the install under PREFIX (same DESTDIR; sudo only when needed)
-	@u="$(DESTDIR)$(PREFIX)/$(UNINSTALLER)"; \
-	test -f "$$u" || { echo "no $$u: nothing installed under $(DESTDIR)$(PREFIX)" >&2; exit 1; }; \
-	SUDO=$$($(call exl_sudo_for,$(DESTDIR)$(PREFIX))); \
-	if [ -n "$$SUDO" ]; then echo "Removing from $(DESTDIR)$(PREFIX) needs root -- using sudo."; fi; \
+uninstall: ## Remove the install under PREFIX with its share/exiflite/uninstall.sh (sudo only when needed)
+	@u="$(PREFIX)/$(UNINSTALLER)"; \
+	test -f "$$u" || { echo "no $$u: nothing installed under $(PREFIX)" >&2; exit 1; }; \
+	SUDO=$$($(call exl_sudo_for,$(PREFIX))); \
+	if [ -n "$$SUDO" ]; then echo "Removing from $(PREFIX) needs root -- using sudo."; fi; \
 	$$SUDO sh "$$u"
 
 # CLI golden tests (src/test-cli/, doc/cli-tests.md): the CLI against the
