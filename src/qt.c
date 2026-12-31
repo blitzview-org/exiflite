@@ -529,11 +529,14 @@ static int qt_udta(qt_walk* w, const qt_box* parent)
     return EXL_OK;
 }
 
-/* ExifTool's name for a key it has no table entry for (ProcessKeys). */
+/* ExifTool's name for a key it has no table entry for (ProcessKeys): a
+ * leading "com." is dropped from the name only, not from the key looked up. */
 static size_t qt_key_name(char* out, size_t cap, const char* k)
 {
     size_t i, o = 0;
     int    up = 1;
+    if (strncmp(k, "com.", 4) == 0 || strncmp(k, "Com.", 4) == 0)
+        k += 4;
     for (i = 0; k[i] && o + 1 < cap; ++i) {
         char ch = k[i];
         if (ch == '.' || ch == ' ') {
@@ -546,6 +549,9 @@ static size_t qt_key_name(char* out, size_t cap, const char* k)
         if (up && ch >= 'a' && ch <= 'z')
             ch = (char)(ch - 'a' + 'A');
         up = ch == '_';
+        /* "a_B" becomes "aB" */
+        if (ch >= 'A' && ch <= 'Z' && o >= 2 && out[o - 1] == '_' && out[o - 2] >= 'a' && out[o - 2] <= 'z')
+            --o;
         out[o++] = ch;
     }
     out[o] = 0;
@@ -577,15 +583,11 @@ static int qt_key_kind(qt_walk* w, const char* full, uint32_t ns)
     const char* k = full;
     char        name[80];
     size_t      i;
-    if (ns == QT4('m', 'd', 't', 'a')) {
-        if (strncmp(k, "com.apple.quicktime.", 20) == 0)
-            k += 20;
-        else if (strncmp(k, "com.", 4) == 0)
-            k += 4;
-    }
+    if (ns == QT4('m', 'd', 't', 'a') && strncmp(k, "com.apple.quicktime.", 20) == 0)
+        k += 20;
     if (strcmp(k, "creationdate") == 0)
         return 1;
-    if (strcmp(k, "samsung.android.utc_offset") == 0)
+    if (strcmp(k, "com.samsung.android.utc_offset") == 0)
         return 2;
     if (strcmp(k, "location.ISO6709") == 0)
         return 3;
@@ -597,7 +599,10 @@ static int qt_key_kind(qt_walk* w, const char* full, uint32_t ns)
     if (strlen(k) == 4 || strlen(full) == 4) {
         const char* id = strlen(k) == 4 ? k : full;
         uint32_t    t = QT4((uint8_t)id[0], (uint8_t)id[1], (uint8_t)id[2], (uint8_t)id[3]);
-        unsigned long m = qt_risk_of(qt_risk_udta, sizeof qt_risk_udta / sizeof qt_risk_udta[0], t);
+        unsigned long m;
+        if ((uint8_t)id[3] == 0xA9)             /* ExifTool also knows them reversed */
+            t = QT4(0xA9, (uint8_t)id[2], (uint8_t)id[1], (uint8_t)id[0]);
+        m = qt_risk_of(qt_risk_udta, sizeof qt_risk_udta / sizeof qt_risk_udta[0], t);
         if (t == QT4(0xA9, 'x', 'y', 'z') || t == QT4('@', 'x', 'y', 'z'))
             return 3;
         if (t == QT4('-', '-', '-', '-'))

@@ -54,6 +54,7 @@ static void put32le(buf* b, unsigned long v)
     put8(b, (unsigned)v); put8(b, (unsigned)(v >> 8));
     put8(b, (unsigned)(v >> 16)); put8(b, (unsigned)(v >> 24));
 }
+static void put32be(buf* b, unsigned long v) { put16be(b, (unsigned)(v >> 16)); put16be(b, (unsigned)v); }
 static void putstr(buf* b, const char* s) { put(b, s, strlen(s)); }
 
 static void ifd_entry(buf* b, unsigned tag, unsigned type, unsigned long cnt, unsigned long val)
@@ -497,6 +498,108 @@ static void test_dates(void)
     exiflite_free(h);
 }
 
+/* An empty QuickTime movie with one metadata key and its UTF-8 value. */
+static size_t atom_begin(buf* b, const char* type)
+{
+    size_t at = b->len;
+    put32be(b, 0);
+    put(b, type, 4);
+    return at;
+}
+
+static void atom_end(buf* b, size_t at)
+{
+    size_t n = b->len - at;
+    b->p[at] = (unsigned char)(n >> 24);
+    b->p[at + 1] = (unsigned char)(n >> 16);
+    b->p[at + 2] = (unsigned char)(n >> 8);
+    b->p[at + 3] = (unsigned char)n;
+}
+
+static buf make_mov(const char* key, const char* value)
+{
+    buf    b = { 0, 0, 0 };
+    size_t moov, meta, a, item;
+    a = atom_begin(&b, "ftyp");
+    put(&b, "qt  \0\0\0\0qt  ", 12);
+    atom_end(&b, a);
+    moov = atom_begin(&b, "moov");
+    meta = atom_begin(&b, "meta");
+    a = atom_begin(&b, "hdlr");
+    put32be(&b, 0);
+    put32be(&b, 0);
+    putstr(&b, "mdta");
+    put32be(&b, 0);
+    put32be(&b, 0);
+    put32be(&b, 0);
+    put8(&b, 0);
+    atom_end(&b, a);
+    a = atom_begin(&b, "keys");
+    put32be(&b, 0);
+    put32be(&b, 1);
+    item = atom_begin(&b, "mdta");
+    putstr(&b, key);
+    atom_end(&b, item);
+    atom_end(&b, a);
+    a = atom_begin(&b, "ilst");
+    item = atom_begin(&b, "\0\0\0\1");
+    {
+        size_t data = atom_begin(&b, "data");
+        put32be(&b, 1);
+        put32be(&b, 0);
+        putstr(&b, value);
+        atom_end(&b, data);
+    }
+    atom_end(&b, item);
+    atom_end(&b, a);
+    atom_end(&b, meta);
+    atom_end(&b, moov);
+    return b;
+}
+
+/* QuickTime metadata keys: only the "com.apple.quicktime." domain is
+ * dropped before a key is looked up. Expected values from ExifTool. */
+static void test_quicktime_keys(void)
+{
+    static const exiflite_tagid req[3] = { EXIFLITE_CreationDate, EXIFLITE_AndroidTimeZone,
+                                           EXIFLITE_GPSPosition };
+    static const struct {
+        const char* key;
+        const char* value;
+        int         tag;             /* index in req, -1: none */
+        const char* expect;          /* NULL: doubted */
+    } cases[] = {
+        { "com.apple.quicktime.creationdate", "2026-12-01T10:11:12+0100", 0, "2026:12:01 10:11:12+01:00" },
+        { "creationdate", "2026-12-01T10:11:12+0100", 0, "2026:12:01 10:11:12+01:00" },
+        { "com.creationdate", "2026-12-01T10:11:12+0100", 0, NULL },
+        { "com.creation_date", "2026-12-01T10:11:12+0100", 0, NULL },
+        { "com.samsung.android.utc_offset", "+0100", 1, "+0100" },
+        { "samsung.android.utc_offset", "+0100", -1, NULL },
+        { "com.location.ISO6709", "+48.1000+011.5000/", -1, NULL },
+        { "zyx\xA9", "+48.1000+011.5000/", 2, "48 deg 6' 0.00\" N, 11 deg 30' 0.00\" E" },
+    };
+    exiflite* h = exiflite_new(3, req, 0);
+    size_t    i;
+    int       t;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        buf                  m = make_mov(cases[i].key, cases[i].value);
+        const exiflite_info* r;
+        int                  doubted = cases[i].tag >= 0 && !cases[i].expect;
+        CHECK(exiflite_read_mem(h, m.p, m.len) == (doubted ? EXIFLITE_INCOMPLETE : EXIFLITE_COMPLETE));
+        r = exiflite_result(h);
+        for (t = 0; t < 3; ++t) {
+            if (t != cases[i].tag)
+                CHECK(slot(r, t)->count == 0 && slot(r, t)->exact);
+            else if (doubted)
+                CHECK(!slot(r, t)->exact);
+            else
+                CHECK(slot(r, t)->exact && value_is(slot(r, t), 0, cases[i].expect));
+        }
+        free(m.p);
+    }
+    exiflite_free(h);
+}
+
 /* A TIFF block with only a GPS IFD: GPSAltitudeRef in the given format
  * and value, GPSAltitude 64/1. Layout: 8 IFD0 (1 entry), 26 GPS IFD
  * (2 entries), 56 the rational. */
@@ -891,6 +994,7 @@ int main(int argc, char** argv)
     test_tag_strings();
     test_xmp_packet();
     test_dates();
+    test_quicktime_keys();
     test_gps_altitude_ref();
     test_flashpix();
     test_extended_xmp();

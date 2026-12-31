@@ -1006,5 +1006,5 @@ EXIFLITE_API int exiflite_version_number(void)
 
 EXIFLITE_API const char* exiflite_exiftool_version(void)
 {
-    return "13.68";
+    return "13.72";
 }
